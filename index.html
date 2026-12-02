@@ -425,7 +425,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
   const JUMP_MIN_SPEED = JUMP_SPEED * 0.45;
   const STOMP_SAFE_TIME = (2 * KILL_BOUNCE_SPEED / GRAVITY) + 0.15;
   const STOMP_CHAIN_COOLDOWN = 0.35;
-  const MOVE_SPEED   = 4.2;
+  const MOVE_SPEED   = 6.0;
   const CROUCH_MOVE_SPEED = MOVE_SPEED * 0.4;
   const GROUND_POUND_SPEED = -16;
   const TURN_LERP    = 0.25;
@@ -4591,6 +4591,12 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
   let dashDirZ = 0;
   let dashCooldown = 0;
   let dashVisual = 0;
+  let runVisual = 0;
+  let moveTime = 0;             // segundos seguidos em movimento
+  let stridePhase = 0;          // fase acumulada do passo (sem saltos ao mudar a velocidade)
+  const RUN_DELAY = 2.0;        // começa andando; depois disso passa a correr            // 0 = andando, 1 = correndo (mistura suave da animação)
+  const RUN_LEAN = 0.3;         // inclinação do tronco para frente ao correr
+  const RUN_RATE = 11, RUN_LEG_AMP = 1.05, RUN_ARM_AMP = 1.25;
   let lastDashDeniedAt = -10;
   let dashJumpGrace = 0;
   const DASH_DURATION = 0.26;
@@ -6300,6 +6306,18 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
         aimLocked = false;
       }
 
+      // -------- corrida: entrada firme (teclado / analógico quase no máximo) = corre; analógico leve = anda --------
+      {
+        const mv = (moveX !== 0 || moveZ !== 0) && !crouching;
+        moveTime = mv ? moveTime + dt : 0;
+        const runIn = mv;   // sempre corre quando se move (só anda se estiver agachado)
+        runVisual += ((runIn ? 1 : 0) - runVisual) * Math.min(1, dt * 14);
+      }
+      const swingRate = crouching ? 5 : 10 + (RUN_RATE - 10) * runVisual;
+      stridePhase += swingRate * dt;
+      const legAmp = crouching ? 0.3 : 0.5 + (RUN_LEG_AMP - 0.5) * runVisual;
+      const armAmp = 0.5 + (RUN_ARM_AMP - 0.5) * runVisual;
+
       // -------- mover personagem (relativo à câmera) --------
       if (moveX !== 0 || moveZ !== 0) {
         let camYaw = camPivot.rotation.y;
@@ -6377,10 +6395,10 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
           facingAngle += diff * TURN_LERP;
         }
 
-        const legSwingRate = crouching ? 5 : 10;
-        const legSwingAmp  = crouching ? 0.3 : 0.5;
-        legL.rotation.x = Math.sin(t * legSwingRate) * legSwingAmp;
-        legR.rotation.x = -Math.sin(t * legSwingRate) * legSwingAmp;
+        const legSwingRate = swingRate;
+        const legSwingAmp  = legAmp;
+        legL.rotation.x = Math.sin(stridePhase) * legSwingAmp;
+        legR.rotation.x = -Math.sin(stridePhase) * legSwingAmp;
       } else {
         legL.rotation.x *= 0.8;
         legR.rotation.x *= 0.8;
@@ -6614,13 +6632,13 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
         armR.rotation.x += (AIM_ARM_ROTATION_X - armR.rotation.x) * 0.4;
         gunOnPlayer.rotation.x += (GUN_AIM_ROTATION_X - gunOnPlayer.rotation.x) * 0.4;
         if (moveX !== 0 || moveZ !== 0) {
-          armL.rotation.x = -Math.sin(t * 10) * 0.5;
+          armL.rotation.x = -Math.sin(stridePhase) * armAmp;
         } else {
           armL.rotation.x *= 0.8;
         }
       } else if (moveX !== 0 || moveZ !== 0) {
-        armL.rotation.x = -Math.sin(t * 10) * 0.5;
-        armR.rotation.x = Math.sin(t * 10) * 0.5;
+        armL.rotation.x = -Math.sin(stridePhase) * armAmp;
+        armR.rotation.x = Math.sin(stridePhase) * armAmp;
         gunOnPlayer.rotation.x += (GUN_REST_ROTATION_X - gunOnPlayer.rotation.x) * 0.4;
       } else {
         armL.rotation.x *= 0.8;
@@ -6746,8 +6764,8 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
       legR.position.x = 0.16 + crouchVisual * CROUCH_STANCE_WIDEN;
 
       const legHeightLost = LEG_HEIGHT * (1 - legScale);
-      upperBody.position.y = HERO_HIP_G - legHeightLost;
-      upperBody.rotation.x = -crouchVisual * CROUCH_LEAN - dashVisual * DASH_LEAN;
+      upperBody.position.y = HERO_HIP_G - legHeightLost + runVisual * Math.abs(Math.sin(stridePhase)) * 0.07; // quique da corrida
+      upperBody.rotation.x = -crouchVisual * CROUCH_LEAN - dashVisual * DASH_LEAN - runVisual * RUN_LEAN;
 
       if (character.position.y < -7) {
         respawnFromPit();
@@ -7886,7 +7904,9 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
     // -------- câmera --------
     camPivot.position.z = character.position.z;
     camPivot.position.y += (Math.min(0, character.position.y * 0.7) - camPivot.position.y) * Math.min(1, 3 * dt);
-    camPivot.position.x += (character.position.x - camPivot.position.x) * 3.5 * dt;
+    // FPS: a câmera é os olhos do herói — acompanha X na hora (sem suavização, senão o WASD lateral parece atrasado/lento)
+    if (fpDesk) camPivot.position.x = character.position.x;
+    else camPivot.position.x += (character.position.x - camPivot.position.x) * 3.5 * dt;
 
     // GIRO — segue o que foi escolhido no menu (Opções)
     const camStep = settings.deg * Math.PI / 180;
@@ -7999,6 +8019,8 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
     // -------- PRIMEIRA PESSOA NO PC --------
     fpDesk = !renderer.xr.isPresenting && hasCameraAbility && !camDemo && !(menuActive && !gameStarted) && camHeightLevel <= CAM_LEVEL_FP;
     if (fpDesk) {
+      camPivot.position.x = character.position.x;
+      camPivot.position.z = character.position.z;
       camHeightTarget = character.position.y + FP_EYE_HEIGHT - (crouching ? 0.45 : 0);
       camBackTarget = 0.05;
       if (!fpDeskPrev) showHint('Primeira pessoa! Clique na tela para olhar com o mouse (ESC solta o mouse). Clique esquerdo atira.', 4200);
