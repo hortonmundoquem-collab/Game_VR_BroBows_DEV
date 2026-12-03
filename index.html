@@ -3758,20 +3758,23 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
       spawnCoin(p.cx + (i - 2) * 0.8, p.cz, 1, 0.78, 0.6, 'jumpStompSquare' + i);
     }
   }
-  spawnCoin(2.75, SZ(102.2), 1, 1.65, 0.55, 'jumpStompSquareJumpRight');
+  // As 4 moedas elevadas ficam mais ALTAS sobre a grade dos 9 quadrados.
+  spawnCoin(2.75, SZ(102.2), 1, 2.55, 0.55, 'jumpStompSquareJumpRight');
   coinPickups[coinPickups.length - 1].requiresJump = true;
-  spawnCoin(-2.75, SZ(105.0), 1, 1.65, 0.55, 'jumpStompSquareJumpLeft');
+  spawnCoin(-2.75, SZ(105.0), 1, 2.55, 0.55, 'jumpStompSquareJumpLeft');
   coinPickups[coinPickups.length - 1].requiresJump = true;
   // Duas moedas BEM nas pontas da grade 3x3: uma longe à ESQUERDA, outra longe à
   // DIREITA, cada uma em distância e altura diferentes das duas que já ficam sobre
-  // a grade (d 102.2 / d 105.0, y 1.65). ID próprio para não bagunçar saves antigos.
-  spawnCoin(-3.7, SZ(101.2), 1, 1.45, 0.55, 'jumpStompSquareWideLeft');
+  // a grade (d 102.2 / d 105.0, y 2.55). ID próprio para não bagunçar saves antigos.
+  spawnCoin(-3.7, SZ(101.2), 1, 2.35, 0.55, 'jumpStompSquareWideLeft');
   coinPickups[coinPickups.length - 1].requiresJump = true;
-  spawnCoin(3.7, SZ(105.8), 1, 1.85, 0.55, 'jumpStompSquareWideRight');
+  spawnCoin(3.7, SZ(105.8), 1, 2.75, 0.55, 'jumpStompSquareWideRight');
   coinPickups[coinPickups.length - 1].requiresJump = true;
   // Removida a moeda mais próxima do upgrade da pisada forte; o slot preserva os IDs seguintes.
+  // Removida também a moeda do MEIO do corredor dos inimigos "só pisada forte" (slot null
+  // mantém os IDs das moedas seguintes).
   spawnCoinRow([
-    null, [ 0.75, 263.5, 1], [ 0.15, 260.5, 1], [ 0.00, 257.5, 1]
+    null, [ 0.75, 263.5, 1], null, [ 0.00, 257.5, 1]
   ]);
   // Inclui os drops ainda não criados, impedindo que sejam coletados de novo no DEV 2.
   const jumpToGunCoinIds = coinPickups.slice(jumpToGunCoinStart).map((cp) => cp.id);
@@ -4076,7 +4079,8 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
       const k = Math.min(1, st.t / WALK_T);
       if (st.phase === 'in') {
         character.position.lerpVectors(st.from, sh.inside, k);
-        character.rotation.y = Math.atan2(sh.side, 0);
+        // entra DE FRENTE para a porta (o modelo olha para -Z; +side = porta)
+        character.rotation.y = Math.atan2(-sh.side, 0);
         if (k >= 1) {
           st.phase = 'open'; character.visible = false;
           storeTab = 'upgrades'; storeMsgEl.textContent = '';
@@ -4085,6 +4089,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
       } else if (st.phase === 'out') {
         const outP = sh.door.clone(); outP.x -= sh.side * 0.25;
         character.position.lerpVectors(sh.inside, outP, k);
+        // sai DE COSTAS: continua virado para a porta/loja enquanto anda para fora
         character.rotation.y = Math.atan2(-sh.side, 0);
         if (k >= 1) {
           sh.armed = false; storeState = null; storeBusy = false;
@@ -4217,12 +4222,14 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
   }
   // PRIMEIRO checkpoint: no começo da plataforma dos monstros de chifre (T3),
   // logo antes do item da trava de mira que dispara a guerra.
-  checkpoints.push(spawnCheckpoint(2.2, 227.0,
-    'Check Point! Se você cair ou morrer, reaparece aqui mesmo — no começo da plataforma dos monstros de chifre.',
-    'Muito bem, seu primeiro Check point! Qualquer problema, você continua daqui. Tá indo bem.'));
+  const cpT3 = spawnCheckpoint(2.2, 227.0, 'Check Point!');
+  // A loja do T3 nasce DENTRO da plataforma. Antes ela era criada 1,6 un. à
+  // frente do checkpoint (z 228,6), além da borda da plataforma (z 228): a
+  // porta ficava no vão e não dava para entrar nem sair.
+  cpT3.shopOpts = { cx: 2.2, cz: 225.0, side: 1, doorX: 2.75 };
+  checkpoints.push(cpT3);
   // Checkpoint do fim da T4, ao lado DIREITO do item do dash.
-  checkpoints.push(spawnCheckpoint(2.35, 170.6,
-    'Check Point! Se você cair agora, reaparece aqui mesmo — logo ao lado do item do dash, na beirada da plataforma.'));
+  checkpoints.push(spawnCheckpoint(2.35, 170.6, 'Check Point!'));
   // ---- FASE CRIATIVA: 2 checkpoints AUTOMÁTICOS (ativam ao encostar; o pisão forte ainda não existe aqui) ----
   // Sem eles, cair no vazio mandaria o jogador de volta pro início da T1.
   (function () {
@@ -4237,6 +4244,11 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
       checkpoints.push(cp);
     }
   })();
+  // Todos os checkpoints se comportam como os primeiros: ativam só de ENCOSTAR,
+  // sem precisar do pisão forte e sem a explicação do guia.
+  for (const cp of checkpoints) {
+    if (!cp.auto) { cp.auto = true; cp.autoMsg = 'Check Point!'; }
+  }
   for (const cp of checkpoints) {
     if (cp.shopOpts) spawnShop(cp.shopOpts.cx, cp.shopOpts.cz, cp.shopOpts);
     else spawnShop(cp.mesh.position.x, cp.mesh.position.z + 1.6);
@@ -5453,7 +5465,11 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
   );
   vrMenuPlane.renderOrder = 30;
   vrMenuPlane.visible = false;
-  dolly.add(vrMenuPlane);
+  // O painel fica no MUNDO (não dentro do dolly): a posição é calculada com
+  // camera.matrixWorld, que já inclui dolly + pose do headset. Antes ele era
+  // filho do dolly e recebia coordenadas de mundo, então aparecia com o
+  // deslocamento em dobro — longe do campo de visão no VR.
+  scene.add(vrMenuPlane);
   let vrMenuFrames = 0;
   const deskMouse = new THREE.Vector2(0, 0);
   let deskClick = false;
@@ -5502,9 +5518,12 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
     if (!show) { vrMenuFrames = 0; deskClick = false; return; }
     if (!inXR) {
       vrMenuPlane.scale.setScalar(Math.min(1, camera.aspect * 2 * Math.tan(camera.fov * Math.PI / 360) * 0.92));
-      vrMenuPlane.position.set(0, 0, -1.6).applyQuaternion(camera.quaternion);
-      vrMenuPlane.quaternion.copy(camera.quaternion);
       camera.updateMatrixWorld(true);
+      _mO.setFromMatrixPosition(camera.matrixWorld);
+      _mQ.setFromRotationMatrix(camera.matrixWorld);
+      _mD.set(0, 0, -1).applyQuaternion(_mQ);
+      vrMenuPlane.position.copy(_mO).addScaledVector(_mD, 1.6);
+      vrMenuPlane.quaternion.copy(_mQ);
       vrMenuPlane.updateWorldMatrix(true, false);
       _mRay.setFromCamera(deskMouse, camera);
       const dh = _mRay.intersectObject(vrMenuPlane, false)[0];
@@ -5515,7 +5534,9 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
       if (clicked && dHover) menuAction(dHover);
       return;
     }
-    if (vrMenuFrames < 40) placeVrMenu();
+    // Reposiciona SEMPRE (não só nos primeiros frames): assim o menu acompanha
+    // a cabeça e nunca fica perdido no mundo se o jogador olhar em volta.
+    placeVrMenu();
     vrMenuFrames++;
     vrMenuPlane.updateWorldMatrix(true, false);
     let hover = null, sel = null;
