@@ -5962,6 +5962,189 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
     }
   }
 
+  // -------- LOJA DAS CONSTRUÇÕES EM VR --------
+  // O painel HTML (#store-overlay) não é desenhado dentro do headset. Este
+  // painel 3D repete a loja (abas Upgrades/Armas) e é apontado pelo controle.
+  const vrStoreCanvas = document.createElement('canvas');
+  vrStoreCanvas.width = 1024; vrStoreCanvas.height = 1024;
+  const vrStoreCtx = vrStoreCanvas.getContext('2d');
+  const vrStoreTex = crispTex(new THREE.CanvasTexture(vrStoreCanvas));
+  const vrStorePlane = new THREE.Mesh(
+    new THREE.PlaneGeometry(1.55, 1.55),
+    new THREE.MeshBasicMaterial({ map: vrStoreTex, transparent: true, side: THREE.DoubleSide, depthTest: false, depthWrite: false })
+  );
+  vrStorePlane.renderOrder = 55;
+  vrStorePlane.visible = false;
+  scene.add(vrStorePlane);
+  let vrStoreHover = null;
+  let vrStoreWasOpen = false;
+  let vrStoreMenuPrev = true;
+  const vrStoreHits = [];
+  function vrStoreHit(px, py) {
+    for (let i = vrStoreHits.length - 1; i >= 0; i--) {
+      const b = vrStoreHits[i];
+      if (px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h) return b.id;
+    }
+    return null;
+  }
+  function vrStoreEllipsis(c, text, maxW) {
+    const s = String(text);
+    if (c.measureText(s).width <= maxW) return s;
+    let t = s;
+    while (t.length > 4 && c.measureText(t + '...').width > maxW) t = t.slice(0, -1);
+    return t + '...';
+  }
+  function drawVrStore() {
+    const c = vrStoreCtx, W = vrStoreCanvas.width, H = vrStoreCanvas.height;
+    vrStoreHits.length = 0;
+    c.clearRect(0, 0, W, H);
+    vrRoundRect(c, 10, 8, W - 20, H - 16, 34);
+    c.fillStyle = 'rgba(12,14,26,0.97)'; c.fill();
+    c.lineWidth = 6; c.strokeStyle = '#ffcc33'; c.stroke();
+    c.textAlign = 'left'; c.textBaseline = 'alphabetic';
+    c.fillStyle = '#ffcc33'; c.font = 'bold 52px Verdana, sans-serif';
+    c.fillText('LOJA', 56, 84);
+    c.textAlign = 'right'; c.fillStyle = '#7dff9a'; c.font = 'bold 36px Verdana, sans-serif';
+    c.fillText('Moedas: ' + money, W - 56, 80);
+    // abas
+    const tabs = [{ id: 'upgrades', label: 'UPGRADES' }, { id: 'weapons', label: 'ARMAS' }];
+    for (let i = 0; i < tabs.length; i++) {
+      const t = tabs[i], x = 56 + i * 470, y = 112, w = 440, h = 80;
+      const active = storeTab === t.id;
+      vrRoundRect(c, x, y, w, h, 18);
+      c.fillStyle = active ? '#ffcc33' : 'rgba(30,34,52,0.9)'; c.fill();
+      c.lineWidth = 4; c.strokeStyle = active ? '#fff3b0' : '#ffcc33'; c.stroke();
+      c.fillStyle = active ? '#241a00' : '#ffcc33';
+      c.font = 'bold 32px Verdana, sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle';
+      c.fillText(t.label, x + w / 2, y + h / 2 + 2);
+      vrStoreHits.push({ id: 'tab:' + t.id, x: x, y: y, w: w, h: h });
+    }
+    // itens da aba atual
+    const items = storeItems();
+    const rowX = 56, rowW = W - 112, rowY = 212, rowH = 88, rowStep = 94;
+    c.textBaseline = 'alphabetic';
+    for (let i = 0; i < items.length && i < 7; i++) {
+      const it = items[i], def = it.def, y = rowY + i * rowStep;
+      const id = 'item:' + it.key;
+      const hov = vrStoreHover === id;
+      const canPay = money >= def.price;
+      vrRoundRect(c, rowX, y, rowW, rowH, 16);
+      c.fillStyle = it.owned ? 'rgba(32,74,46,0.9)'
+        : (hov ? 'rgba(66,92,140,0.97)' : 'rgba(26,32,50,0.94)');
+      c.fill();
+      c.lineWidth = hov ? 5 : 3;
+      c.strokeStyle = it.owned ? '#3ddc63' : (hov ? '#ffffff' : 'rgba(255,204,51,0.5)');
+      c.stroke();
+      c.textAlign = 'left';
+      c.fillStyle = it.owned ? '#9df5b0' : '#ffe066';
+      c.font = 'bold 30px Verdana, sans-serif';
+      c.fillText(def.title, rowX + 22, y + 38);
+      c.fillStyle = it.owned ? 'rgba(200,255,215,0.75)' : '#b9c4dd';
+      c.font = '18px Verdana, sans-serif';
+      c.fillText(vrStoreEllipsis(c, def.desc, rowW - 300), rowX + 22, y + 70);
+      c.textAlign = 'right';
+      c.font = 'bold 26px Verdana, sans-serif';
+      c.fillStyle = it.owned ? '#7dff9a' : (canPay ? '#ffffff' : '#ff8a8a');
+      c.fillText(it.owned ? 'COMPRADO' : (def.price > 0 ? def.price + ' moedas' : 'GRÁTIS'),
+        rowX + rowW - 22, y + 54);
+      if (!it.owned) vrStoreHits.push({ id: id, x: rowX, y: y, w: rowW, h: rowH });
+    }
+    // aviso (faltam moedas / comprado)
+    c.textAlign = 'center'; c.textBaseline = 'alphabetic';
+    c.font = 'bold 24px Verdana, sans-serif'; c.fillStyle = '#ffb347';
+    const msg = storeMsgEl.textContent || '';
+    if (msg) c.fillText(vrStoreEllipsis(c, msg, W - 120), W / 2, 900);
+    // sair
+    const bx = W / 2 - 220, by = 916, bw = 440, bh = 74;
+    const exHov = vrStoreHover === 'exit';
+    vrRoundRect(c, bx, by, bw, bh, 20);
+    c.fillStyle = exHov ? '#e05555' : '#cc3333'; c.fill();
+    c.lineWidth = exHov ? 5 : 3; c.strokeStyle = exHov ? '#ffffff' : 'rgba(0,0,0,0.35)'; c.stroke();
+    c.fillStyle = '#ffffff'; c.font = 'bold 32px Verdana, sans-serif';
+    c.textAlign = 'center'; c.textBaseline = 'middle';
+    c.fillText('SAIR DA LOJA', W / 2, by + bh / 2 + 2);
+    vrStoreHits.push({ id: 'exit', x: bx, y: by, w: bw, h: bh });
+    vrStoreTex.needsUpdate = true;
+  }
+  function vrStoreTabTo(tab) {
+    if (storeTab === tab) return;
+    storeTab = tab; storeMsgEl.textContent = '';
+    renderStore();
+    drawVrStore();
+  }
+  function vrStoreBuy(key) {
+    const it = storeItems().find(function (x) { return x.key === key; });
+    if (!it || it.owned) { drawVrStore(); return; }
+    if (money < it.def.price) {
+      storeMsgEl.textContent = 'Faltam ' + (it.def.price - money) + ' moedas para ' + it.def.title + '.';
+      drawVrStore(); return;
+    }
+    money -= it.def.price; updateMoneyUI();
+    it.buy(); playPickupSound(); saveGame();
+    storeMsgEl.textContent = it.def.title + ' comprado!';
+    drawVrStore();
+  }
+  function vrStoreAction(id) {
+    if (!id) return;
+    if (id === 'exit') { exitStore(); return; }
+    if (id === 'tab:upgrades') { vrStoreTabTo('upgrades'); return; }
+    if (id === 'tab:weapons') { vrStoreTabTo('weapons'); return; }
+    if (id.indexOf('item:') === 0) vrStoreBuy(id.slice(5));
+  }
+  const _vsO = new THREE.Vector3(), _vsQ = new THREE.Quaternion(), _vsD = new THREE.Vector3();
+  const _vsRay = new THREE.Raycaster();
+  function updateVrStore(xrIn) {
+    const open = !!(storeState && storeState.phase === 'open');
+    const show = open && renderer.xr.isPresenting;
+    vrStorePlane.visible = show;
+    if (!show) {
+      if (vrStoreWasOpen) { vrStoreWasOpen = false; vrStoreHover = null; }
+      return;
+    }
+    for (const h of fpHands) if (h.ray) h.ray.visible = h.ray.visible || show;
+    if (!vrStoreWasOpen) {
+      vrStoreWasOpen = true;
+      vrStoreHover = null;
+      vrStoreMenuPrev = true;
+      for (const h of fpHands) h.storePrev = true;
+      drawVrStore();
+    }
+    // botão de menu do controle (Y) também sai, para ninguém ficar preso na loja
+    const mb = !!xrIn.menuBtn;
+    if (mb && !vrStoreMenuPrev) { vrStoreMenuPrev = mb; exitStore(); return; }
+    vrStoreMenuPrev = mb;
+    // painel sempre à frente da cabeça; só o yaw conta (não inclina ao olhar)
+    _vsO.setFromMatrixPosition(camera.matrixWorld);
+    _vsQ.setFromRotationMatrix(camera.matrixWorld);
+    _vsD.set(0, 0, -1).applyQuaternion(_vsQ);
+    _vsD.y = 0;
+    if (_vsD.lengthSq() < 0.0001) _vsD.set(0, 0, -1);
+    _vsD.normalize();
+    vrStorePlane.position.set(_vsO.x + _vsD.x * 1.55, _vsO.y - 0.06, _vsO.z + _vsD.z * 1.55);
+    vrStorePlane.rotation.set(0, Math.atan2(-_vsD.x, -_vsD.z), 0);
+    vrStorePlane.updateWorldMatrix(false, false);
+    let hover = null, sel = null;
+    for (const h of fpHands) {
+      const hand = h.ctrl.userData.hand;
+      if (!hand) { h.storePrev = false; continue; }
+      const pressed = hand === 'right' ? !!xrIn.shootBtn : !!xrIn.triggerLeftBtn;
+      h.ctrl.updateWorldMatrix(true, false);
+      h.ctrl.getWorldPosition(_vsO);
+      h.ctrl.getWorldQuaternion(_vsQ);
+      _vsD.set(0, 0, -1).applyQuaternion(_vsQ);
+      _vsRay.set(_vsO, _vsD);
+      const hit = _vsRay.intersectObject(vrStorePlane, false)[0];
+      if (hit && hit.uv) {
+        const id = vrStoreHit(hit.uv.x * vrStoreCanvas.width, (1 - hit.uv.y) * vrStoreCanvas.height);
+        if (id) { hover = id; if (pressed && !h.storePrev) sel = id; }
+      }
+      h.storePrev = pressed;
+    }
+    if (hover !== vrStoreHover) { vrStoreHover = hover; drawVrStore(); }
+    if (sel) vrStoreAction(sel);
+  }
+  drawVrStore();
+
 
   function showDialogue(text, opts) {
     opts = opts || {};
@@ -6675,6 +6858,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
     updateVrCaption();
     updateVrShop(xr, pad);
     updateStores(dt);
+    updateVrStore(xr);
 
     // -------- diálogo: pausa o jogo e espera o jogador dispensar --------
     if (dialogueActive) {
