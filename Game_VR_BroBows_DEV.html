@@ -231,6 +231,27 @@
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script>
+(function (root) {
+  'use strict';
+  const modes = {
+    'dev:aim': { x: 0, z: 216, jump: true, cam: true, stomp: true, gun: true, aim: true, t2: true, t3: false, t3p: 1, cp: true },
+    'dev:after-blue': { x: 0, z: 196, jump: true, cam: true, stomp: true, gun: true, aim: true, t2: true, t3: true, t3p: 2, cp: true }
+  };
+  function advanceCamera(position, yaw, pitch, input, dt) {
+    let x = input.x, z = input.z, y = input.y;
+    const length = Math.hypot(x, y, z);
+    if (length > 1) { x /= length; y /= length; z /= length; }
+    const step = (input.fast ? 45 : 12) * dt;
+    return {
+      x: position.x + (x * Math.cos(yaw) + z * Math.sin(yaw) * Math.cos(pitch)) * step,
+      y: position.y + (y - z * Math.sin(pitch)) * step,
+      z: position.z + (-x * Math.sin(yaw) + z * Math.cos(yaw) * Math.cos(pitch)) * step
+    };
+  }
+  root.HeroDevModes = { modes: modes, advanceCamera: advanceCamera };
+})(globalThis);
+</script>
+<script>
 // Dados do modelo 3D do herói (gerados a partir de base_basic_shaded.glb).
 // Layout binário (little-endian), N=21314 vértices, M=101016 índices:
 //   posição float32[N*3] | uv float32[N*2] | skinIndex uint8[N*4] | skinWeight uint8[N*4] | índices uint16[M]
@@ -376,11 +397,15 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
     // ★ TRILHA DO ABISMO (entre o upgrade do PULO e a floresta de pilares):
     //   começa MUITO abaixo do chão normal (y -4), SOBE em zigue-zague até um pico alto (y +4,8)
     //   e DESCE até voltar ao nível normal (y 0), a um pulo da ilha dos pilares (borda em d 40).
-    //   [x, d, hw, hd, altura] — todas quadradas, tamanhos/alturas/distâncias diferentes.
+    //   [x, d, hw, hd, altura, cor?] — todas quadradas, tamanhos/alturas/distâncias diferentes.
+    //   "cor" é opcional: quando vem, a plataforma usa ESSA cor em vez de sair na roleta da paleta
+    //   (assim ela não desloca as cores das outras).
     //   altura 0 = chão normal (vira PLATFORMS); outras = plataformas altas/baixas (RAISED, "de mão única").
     //   Degraus de subida <= 1,6 e vãos <= 2,4 (pulo: ~2,9 de altura, ~4,7 de alcance no plano).
     trail: [
       [ 0.4,  3.8, 1.30, 1.30, -4.0],   // 1  largão no fundo do abismo (pule da plaquinha)
+      [ 3.0,  2.2, 0.70, 0.70, -2.4],   // 1b degrau de VOLTA: do 1 sobe aqui e daqui pula de volta ao checkpoint
+      [ 4.0,  0.7, 0.60, 0.60, -1.2],   // 1c degrau de VOLTA mais alto: entre o 1b e o checkpoint
       [-2.8,  7.2, 0.80, 0.80, -3.0],   // 2  média, pra esquerda
       [-0.2, 10.6, 0.65, 0.65, -1.8],   // 3  pequena, pro centro
       [ 3.4, 12.4, 1.50, 1.50, -0.6],   // 4  grandona pra direita (descanso)
@@ -389,6 +414,8 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
       [-4.6, 21.8, 0.60, 0.60,  3.6],   // 7  mínima no canto esquerdo
       [-1.2, 25.0, 1.00, 1.00,  4.8],   // 8  PICO da trilha
       [ 2.6, 27.8, 0.90, 0.90,  3.4],   // 9  começa a descer
+      // 9b ROSA: entre as duas AZUIS (9 e 10), mais pra DIREITA
+      [ 4.6, 30.2, 0.55, 0.55,  2.2, 0xff6f91],
       [ 3.6, 32.4, 0.70, 0.70,  0.9],   // 10 pequena, quase no nível normal
       [ 0.4, 36.0, 1.70, 1.70,  0.0]    // 11 NÍVEL NORMAL: chão firme antes da floresta de pilares
     ],
@@ -484,6 +511,19 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
     }
     return { ...o, dx, dd, triR, stones: stonesT.map(at), islet: at(isletT) };
   });
+
+  // Tamanho único do herói: modelo, sombra e hitboxes seguem esta proporção.
+  const HERO_BASE_SCALE = 0.8;
+  const HERO_SIZE_RATIO = 1.0; // 1.0 = tamanho ORIGINAL (voltou ao original; antes era 1.3)
+  const HERO_MODEL_SCALE = HERO_BASE_SCALE * HERO_SIZE_RATIO; // 0,8 -> ~1,52 no jogo (original)
+  const BASE_PLAYER_R = 0.34;
+  const PLAYER_R = BASE_PLAYER_R * HERO_SIZE_RATIO;
+  const PLAYER_RADIUS_DELTA = PLAYER_R - BASE_PLAYER_R;
+  // Mantém o tamanho original dos inimigos/obstáculos e soma só o aumento do herói.
+  function playerContactRadius(baseRadius) { return baseRadius + PLAYER_RADIUS_DELTA; }
+  // Altura extra que os inimigos BOLA e BOLA DE CHIFRES flutuam acima do chão (para o tiro em pé acertar).
+  // Para ajustar, mude só este número (0 = como era antes).
+  const BALL_FLOAT = 0.30;
 
   const START_POS   = new THREE.Vector3(0, 0, 331.7 + Z_SHIFT);
   // -------- CHECKPOINT (vale só durante a partida) --------
@@ -588,18 +628,20 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
     return ex * ex + ez * ez;
   }
 
+  // Cor das plataformas PRINCIPAIS (a mesma do corredor dos machados/marretas). Mude aqui pra testar outra cor.
+  const MAIN_PLAT_COLOR = 0xe58f4a;
   const PLATFORMS = [
-    { cx:0,  cz:151, hw:3.5, hd:4,   color:0x6fbf4f }, // P1
-    { cx:0,  cz:137, hw:3.5, hd:4,   color:0x5fae44 }, // P2
-    { cx:0,  cz:124, hw:5,   hd:4,   color:0x7a6a3a }, // P3
-    { cx:-38,cz:118, hw:3,   hd:3,   color:0x6a8a6a }, // P4: puzzle
-    { cx:38, cz:118, hw:3,   hd:3,   color:0x8a7a5a }, // P5: quiz
-    { cx:0,  cz:101, hw:10,  hd:13,  color:0x8a8a5a }, // P6: arena final
-    { cx:0,  cz:86,  hw:2.5, hd:2,   color:0x7a7a4a }, // P7: corredor (encosta na arena sem entrar nela)
-    { cx:0, cz:306.85 + Z_SHIFT, hw:3, hd:27.15, color:0x6bcb3b }, // T1 unificada com a plataforma do 1º checkpoint (z 279.7..334)
-    { cx:0, cz:261, hw:3, hd:9, color:0x74cd44 }, // T2
-    { cx:0, cz:216.25, hw:3, hd:11.75, color:0x7dcf4d }, // T3 (alongada para frente: z 204,5..228)
-    { cx:0, cz:177, hw:3, hd:9, color:0x86d156 }, // T4
+    { cx:0,  cz:151, hw:3.5, hd:4,   color:MAIN_PLAT_COLOR }, // P1
+    { cx:0,  cz:137, hw:3.5, hd:4,   color:MAIN_PLAT_COLOR }, // P2
+    { cx:0,  cz:124, hw:5,   hd:4,   color:MAIN_PLAT_COLOR }, // P3
+    { cx:-38,cz:118, hw:3,   hd:3,   color:MAIN_PLAT_COLOR }, // P4: puzzle
+    { cx:38, cz:118, hw:3,   hd:3,   color:MAIN_PLAT_COLOR }, // P5: quiz
+    { cx:0,  cz:101, hw:10,  hd:13,  color:MAIN_PLAT_COLOR }, // P6: arena final
+    { cx:0,  cz:86,  hw:2.5, hd:2,   color:MAIN_PLAT_COLOR }, // P7: corredor (encosta na arena sem entrar nela)
+    { cx:0, cz:306.85 + Z_SHIFT, hw:3, hd:27.15, color:MAIN_PLAT_COLOR, tex:'pedra' }, // T1 unificada com a plataforma do 1º checkpoint (z 279.7..334)
+    { cx:0, cz:261, hw:3, hd:9, color:MAIN_PLAT_COLOR }, // T2
+    { cx:0, cz:216.25, hw:3, hd:11.75, color:MAIN_PLAT_COLOR }, // T3 (alongada para frente: z 204,5..228)
+    { cx:0, cz:177, hw:3, hd:9, color:MAIN_PLAT_COLOR }, // T4
     { cx:0, cz:196, hw:3, hd:4, color:0x66ccee }, // TJ: pulo duplo
     // ---- PLATAFORMAS ESCONDIDAS (só aparecem quando o jogador gira a câmera) ----
     { cx:0,   cz:340.15 + Z_SHIFT, hw:1.7, hd:1.7, color:0x5fbf55 }, // ilhota escondida atrás do INÍCIO (1 pulo — agora mais afastada)
@@ -608,7 +650,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
     { cx:-5.1,cz:305 + Z_SHIFT,   hw:2.1, hd:3.2, color:0x63b84f }, // lateral esquerda
     { cx: 5.1,cz:297 + Z_SHIFT,   hw:2.1, hd:3.2, color:0x63b84f }, // lateral direita
     // ---- FASE CRIATIVA (ver bloco "★ FASE CRIATIVA" no topo). Sempre ANEXAR no fim: outros códigos usam PLATFORMS[índice]. ----
-    { cx:0, cz:SZ(46.0), hw:7,   hd:6,   color:0x58b368 }, // ilha B: floresta de pilares
+    { cx:0, cz:SZ(46.0), hw:7,   hd:6,   color:MAIN_PLAT_COLOR }, // ilha B: floresta de pilares
     { cx:0, cz:SZ(74.75), hw:2.8, hd:20.25, color:0xe58f4a }, // ilha C: corredor plano contínuo até o checkpoint dos 9 quadrados
     { cx:STAGE.islets[3][0], cz:SZ(STAGE.islets[3][1]), hw:STAGE.islets[3][2], hd:STAGE.islets[3][3], color:0xa070ee }, // ilhota 4 (checkpoint antes do final)
     // ---- HUB: ilhotas finais dos 4 braços novos (ver ★ HUB DOS 6 CAMINHOS) ----
@@ -645,7 +687,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
     return false;
   }
 
-  const SHADOW_R = 0.42;
+  const SHADOW_R = 0.42 * HERO_SIZE_RATIO;
   function hasGroundNear(x, z, r) {
     for (const p of X_PATH_PLATFORMS) if (xPathDistance2(p, x, z) < r * r) return true;
     for (const p of PLATFORMS) {
@@ -930,7 +972,85 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
   // =========================================================================
   const stoneMat = new THREE.MeshStandardMaterial({ color: 0x9a9a8c });
 
+  // ---------------------------------------------------------------------------
+  // TEXTURAS DAS PLATAFORMAS (teste na 1ª plataforma). Para usar em outra: adicione  tex:'pedra'  na linha dela em PLATFORMS.
+  // Regras: tons FOSCOS e suaves pra não cansar a vista; textura pequena (128px) = leve. Topo (piso) e laterais são diferentes.
+  // ---------------------------------------------------------------------------
+  const PLAT_TEX_SIZE = 4;   // metros por repetição da textura
+  function _rng(seed) { let a = seed >>> 0; return () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
+  function _noise(ctx, S, amt, rnd) {
+    const im = ctx.getImageData(0, 0, S, S), d = im.data;
+    for (let i = 0; i < d.length; i += 4) { const n = (rnd() - 0.5) * amt; d[i] += n; d[i + 1] += n; d[i + 2] += n; }
+    ctx.putImageData(im, 0, 0);
+  }
+  // Terra batida (estilo da imagem de referência). Textura PEQUENA (128px) e sem repetição visível: bem leve.
+  function _tileNoise(S, cells, rnd) {      // ruído de valor que repete sem emenda
+    const g = new Float32Array(cells * cells); for (let i = 0; i < g.length; i++) g[i] = rnd();
+    const out = new Float32Array(S * S), sm = (t) => t * t * (3 - 2 * t);
+    for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+      const fx = x / S * cells, fy = y / S * cells, x0 = Math.floor(fx), y0 = Math.floor(fy), tx = sm(fx - x0), ty = sm(fy - y0);
+      const x1 = (x0 + 1) % cells, y1 = (y0 + 1) % cells;
+      const a = g[y0 * cells + x0], b2 = g[y0 * cells + x1], c = g[y1 * cells + x0], d = g[y1 * cells + x1];
+      out[y * S + x] = a + (b2 - a) * tx + (c - a) * ty + (a - b2 - c + d) * tx * ty;
+    }
+    return out;
+  }
+  function makeDirtTex(seed, base, dark, stripes) {
+    const S = 128, c = document.createElement('canvas'); c.width = c.height = S;
+    const g = c.getContext('2d'), rnd = _rng(seed), im = g.createImageData(S, S), d = im.data;
+    const n1 = _tileNoise(S, 3, rnd), n2 = _tileNoise(S, 7, rnd), n3 = _tileNoise(S, 19, rnd);
+    for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+      const i = y * S + x;
+      let v = 0.45 * n1[i] + 0.33 * n2[i] + 0.22 * n3[i];          // manchas grandes + médias + finas
+      if (stripes) v = v * 0.6 + 0.4 * (0.5 + 0.5 * Math.sin(y / S * 6.2832 * 4 + n1[i] * 5));   // camadas de terra nas laterais
+      v += (rnd() - 0.5) * 0.18;                                    // granulado
+      const t = Math.max(0, Math.min(1, (v - 0.22) / 0.56));       // estica o contraste: manchas claras e escuras bem visíveis
+      d[i * 4]     = dark[0] + (base[0] - dark[0]) * t;
+      d[i * 4 + 1] = dark[1] + (base[1] - dark[1]) * t;
+      d[i * 4 + 2] = dark[2] + (base[2] - dark[2]) * t;
+      d[i * 4 + 3] = 255;
+    }
+    g.putImageData(im, 0, 0);
+    for (let k = 0; k < 18; k++) {                                  // pedrinhas: pontinhos claros e escuros
+      const x = rnd() * S, y = rnd() * S, r = 0.6 + rnd() * 1.4;
+      g.fillStyle = rnd() < 0.5 ? 'rgba(235,205,165,0.55)' : 'rgba(55,35,20,0.5)';
+      for (const ox of [-S, 0, S]) for (const oy of [-S, 0, S]) { g.beginPath(); g.arc(x + ox, y + oy, r, 0, 7); g.fill(); }
+    }
+    return c;
+  }
+  const makeFloorTex = () => makeDirtTex(11, [176, 131, 90], [104, 72, 46], false);   // piso: terra marrom clara
+  const makeWallTex  = () => makeDirtTex(29, [118, 84, 55],  [66, 45, 30],  true);    // laterais: mais escura, em camadas
+  const PLAT_TEX = {};
+  function platTex(name) {
+    if (PLAT_TEX[name]) return PLAT_TEX[name];
+    const mk = (cv) => { const t = new THREE.CanvasTexture(cv); t.wrapS = t.wrapT = THREE.RepeatWrapping; return crispTex(t); };
+    const floorMat = new THREE.MeshStandardMaterial({ map: mk(makeFloorTex()), color: 0xffffff, roughness: 1.0, metalness: 0 });
+    const wallMat  = new THREE.MeshStandardMaterial({ map: mk(makeWallTex()),  color: 0xffffff, roughness: 1.0,  metalness: 0 });
+    return (PLAT_TEX[name] = { floor: floorMat, wall: wallMat });
+  }
+  function addTexturedPlatform(p) {
+    const T = platTex(p.tex), W = p.hw * 2, D = p.hd * 2, k = 1 / PLAT_TEX_SIZE;
+    // corpo (laterais em blocos)
+    const bg = new THREE.BoxGeometry(W, 1, D), bp = bg.attributes.position, bn = bg.attributes.normal, bu = bg.attributes.uv;
+    for (let i = 0; i < bp.count; i++) {
+      const x = bp.getX(i) + p.hw, y = bp.getY(i) + 0.5, z = bp.getZ(i) + p.hd;
+      if (Math.abs(bn.getX(i)) > 0.5) bu.setXY(i, z * k, y * k);
+      else if (Math.abs(bn.getZ(i)) > 0.5) bu.setXY(i, x * k, y * k);
+      else bu.setXY(i, x * k, z * k);
+    }
+    const body = new THREE.Mesh(bg, T.wall);
+    // topo (piso de lajotas) um fiozinho acima, pra não brigar com o corpo
+    const tg = new THREE.PlaneGeometry(W, D); tg.rotateX(-Math.PI / 2);
+    const tp = tg.attributes.position, tu = tg.attributes.uv;
+    for (let i = 0; i < tp.count; i++) tu.setXY(i, (tp.getX(i) + p.hw) * k, (tp.getZ(i) + p.hd) * k);
+    const top = new THREE.Mesh(tg, T.floor); top.position.y = 0.003;
+    const grp = new THREE.Group(); grp.add(body); body.position.y = -0.5; grp.add(top);
+    grp.position.set(p.cx, 0, p.cz); grp.rotation.y = p.angle || 0;
+    grp.userData.bake = true; grp.userData.noCull = true;
+    scene.add(grp);
+  }
   for (const p of [...PLATFORMS, ...X_PATH_PLATFORMS]) {
+    if (p.tex) { addTexturedPlatform(p); continue; }
     const mat = new THREE.MeshStandardMaterial({ color: p.color });
     const box = new THREE.Mesh(new THREE.BoxGeometry(p.hw * 2, 1, p.hd * 2), mat);
     box.position.set(p.cx, -0.5, p.cz);
@@ -958,7 +1078,6 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
   // ---- COLISÃO DAS PAREDES DE PEDRA ----
   // Cada pedra/parede vira uma caixa sólida: o personagem não atravessa.
   const SOLIDS = [];
-  const PLAYER_R = 0.34;
   function addSolid(x, z, w, d, ry, top) {
     const c = Math.abs(Math.cos(ry || 0)), s = Math.abs(Math.sin(ry || 0));
     const hw = (c * w + s * d) / 2, hd = (s * w + c * d) / 2;
@@ -1518,9 +1637,11 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
     let ci = 0;
     for (const q of STAGE.trail) {
       if (q[4] === 0) continue;
-      const [x, d, hw, hd, y] = q, cz = SZ(d);
+      const [x, d, hw, hd, y, colOwn] = q, cz = SZ(d);
+      // cor própria (6º item) não consome slot da paleta: as outras plataformas continuam com a mesma cor
+      const slabCol = (colOwn !== undefined) ? colOwn : palette[ci++ % palette.length];
       const slab = new THREE.Mesh(new THREE.BoxGeometry(hw * 2, 0.5, hd * 2),
-        new THREE.MeshStandardMaterial({ color: palette[ci++ % palette.length], emissive: 0x1a1a33, emissiveIntensity: 0.25 }));
+        new THREE.MeshStandardMaterial({ color: slabCol, emissive: 0x1a1a33, emissiveIntensity: 0.25 }));
       slab.position.set(x, y - 0.25, cz); scene.add(slab);
       const h = (y - 0.5) - TRAIL_BOTTOM;
       const col = new THREE.Mesh(new THREE.BoxGeometry(hw * 1.2, h, hd * 1.2), new THREE.MeshStandardMaterial({ color: 0x55556a }));
@@ -1796,7 +1917,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
   // PERSONAGEM
   // =========================================================================
   // ----- constantes do modelo 3D do herói (unidades do modelo original, antes da escala) -----
-  const HERO_MODEL_SCALE = 0.8;      // modelo mede 1,90 -> ~1,52 no jogo (boneco antigo ~1,53)
+  // HERO_MODEL_SCALE fica junto das demais regras de tamanho, antes das colisões.
   const HERO_HIP_Y = 0.92, HERO_LEG_X = 0.15;
   const HERO_SHOULDER_Y = 1.28, HERO_SHOULDER_X = 0.27, HERO_NECK_Y = 1.45;
   const HERO_HIP_G = HERO_HIP_Y * HERO_MODEL_SCALE;   // altura do quadril em unidades do jogo
@@ -1880,6 +2001,8 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
   heroMat.skinning = true;                                                  // necessário no three r128
   let heroRig = null;
   // Joelhos: animate() só preenche 'target' (0..1) e 'phase'; syncHeroRig() suaviza e aplica nos ossos.
+  // Dano: 0 = em pé, 1 = sentado no chão (controlado pela animação de dano em animate()).
+  let hurtSit = 0;
   const heroKnee = { amt: 0, air: 0, tuck: 0, tuckOn: false, target: 0, airTarget: 0, crouch: 0, phase: 0 };
   const HERO_KNEE_Y = 0.50, HERO_ANKLE_Y = 0.09, HERO_ELBOW_Y = 1.0;
   // Cotovelos: animate() marca heroElbow.aimR quando mira; syncHeroRig() dobra conforme corrida/pulo.
@@ -2043,7 +2166,8 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
     const hipY = upperBody.position.y / S;                 // inclui o abaixamento (agachar)
     r.hips.position.y = hipY;
     r.hips.rotation.x = upperBody.rotation.x;              // inclinação (agachar/dash)
-    const sc = Math.max(0.2, hipY / HERO_HIP_Y);           // pés continuam no chão ao agachar
+    let sc = Math.max(0.2, hipY / HERO_HIP_Y);             // pés continuam no chão ao agachar
+    if (hurtSit > 0) sc += (1 - sc) * Math.min(1, hurtSit * 3);   // sentado: pernas com tamanho normal, esticadas pra frente
     r.legLb.position.set(-HERO_LEG_X + (legL.position.x + 0.16) / S, hipY, 0);
     r.legRb.position.set( HERO_LEG_X + (legR.position.x - 0.16) / S, hipY, 0);
     // pulo: no meio da subida encolhe — coxas e pés um pouco para frente, até tocar o chão
@@ -2069,7 +2193,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
       const airK = 1 - 0.6 * K.tuck;   // encolhido: canela quase acompanha a coxa, pés à frente
       const kl = K.amt * calm * flex(K.phase)           + K.air * 0.75 * airK;
       const kr = K.amt * calm * flex(K.phase + Math.PI) + K.air * 0.95 * airK;
-      r.kneeLb.rotation.x = -kl;  r.kneeRb.rotation.x = -kr;       // negativo = canela para trás
+      r.kneeLb.rotation.x = -kl - 0.3 * hurtSit;  r.kneeRb.rotation.x = -kr - 0.3 * hurtSit;       // negativo = canela para trás
       r.ankleLb.rotation.x = kl * 0.65;  r.ankleRb.rotation.x = kr * 0.65;   // pé não despenca
     }
     r.armLb.rotation.set(armL.rotation.x, armL.rotation.y, armL.rotation.z);
@@ -2087,7 +2211,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
   }
 
   const shadowMat = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.4, depthWrite: false });
-  const characterShadow = new THREE.Mesh(new THREE.CircleGeometry(0.42, 24), shadowMat);
+  const characterShadow = new THREE.Mesh(new THREE.CircleGeometry(SHADOW_R, 24), shadowMat);
   characterShadow.rotation.x = -Math.PI / 2;
   characterShadow.position.set(character.position.x, 0.02, character.position.z);
   characterShadow.renderOrder = 1;
@@ -2390,7 +2514,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
       g.add(wingL, wingR);
     }
 
-    g.position.set(x, opts.flying ? (opts.flyHeight || 2.0) : (opts.groundY || 0), z);
+    g.position.set(x, opts.flying ? (opts.flyHeight || 2.0) : (opts.groundY || 0) + BALL_FLOAT, z);
     if (opts.stompOnly) {
       body.material = stompOnlyEnemyMat;
     }
@@ -2411,6 +2535,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
       cloudEnemy,
       eggScout,
       groundY: opts.groundY || 0,
+      floatY: opts.flying ? 0 : BALL_FLOAT,
       enemyTopOffset: opts.enemyTopOffset || 0.9,
       dropCoin: !!opts.dropCoin,
       dropCoinCount: opts.dropCoinCount || 1,
@@ -2812,14 +2937,15 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
   const T3_ARM_HW = 1.7;          // meia-largura do braço
   const T3_SPAWN_R = 20;          // distância (do centro) de onde os monstros aparecem
   const T3_PAD_Y = 3.0;           // altura inicial dos monstros (descem até o chão)
-  const T3_PER_WAVE = 10;
+  const T3_PER_WAVE = 5;
+  const T3_SPAWN_GAP = 1.0;       // segundos entre um monstro e outro na onda (o 1º nasce junto com o caminho; 0 = todos juntos)
   const T3_HIGH_Y = 2.2;          // altura dos monstros da volta à esquerda (≈ um pulo)
   const T3_WAVES = [];
   // Chifrudos: bem rápidos, mas ainda um fio mais lentos que o herói (MOVE_SPEED = 4.2).
-  // UMA volta de 360°: 1ª metade (0°–135°) vem por BAIXO (10 monstros, mais rápidos);
+  // UMA volta de 360°: 1ª metade (0°–135°) vem por BAIXO (5 monstros, mais rápidos);
   // 2ª metade (180°–315°) vem por CIMA (5 monstros) e desce perto do herói.
-  for (let k = 0; k < 4; k++) T3_WAVES.push({ ang: 45 * k, high: false, count: 10, speed: 4.0 + 0.04 * k });
-  for (let k = 4; k < 8; k++) T3_WAVES.push({ ang: 45 * k, high: true, count: 5, speed: 3.8 + 0.03 * (k - 4) });
+  for (let k = 0; k < 4; k++) T3_WAVES.push({ ang: 45 * k, high: false, count: T3_PER_WAVE, speed: 4.0 + 0.04 * k });
+  for (let k = 4; k < 8; k++) T3_WAVES.push({ ang: 45 * k, high: true, count: T3_PER_WAVE, speed: 3.8 + 0.03 * (k - 4) });
   let t3WaveSpawned = false;
   let t3Phase = 0;
   let t3Wave = 0, t3Spawned = 0, t3SpawnTimer = 0, t3Delay = 0, t3Hold = false;
@@ -2959,8 +3085,8 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
     ne.t3Wave = t3Wave;
     ne.lat = lat; ne.weavePhase = Math.random() * Math.PI * 2; ne.weaveFreq = 1.2 + Math.random() * 1.2;
     ne.highFlyer = !!W.high; ne.descended = false;
-    ne.mesh.position.y = W.high ? T3_PAD_Y : 0;
-    ne.targetY = W.high ? T3_HIGH_Y : 0;
+    ne.mesh.position.y = W.high ? T3_PAD_Y : BALL_FLOAT;
+    ne.targetY = W.high ? T3_HIGH_Y : BALL_FLOAT;
   }
   function startNextT3Phase() {
     t3Phase++;
@@ -3006,7 +3132,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
       t3WaveHint(t3Wave);
       // sem precisar ir até a ponta: a seta aparece e os monstros já começam a vir
       t3State = 'fight';
-      t3Spawned = 0; t3SpawnTimer = 1.0;
+      t3Spawned = 0; t3SpawnTimer = 0;   // os monstros já nascem junto com o caminho
       return;
     }
     if (t3State === 'arm') {
@@ -3026,8 +3152,8 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
       const W = T3_WAVES[t3Wave];
       if (t3Spawned < W.count) {
         t3SpawnTimer -= dt;
-        if (t3SpawnTimer <= 0) {
-          t3SpawnTimer = 0.7;
+        while (t3SpawnTimer <= 0 && t3Spawned < W.count) {
+          t3SpawnTimer += T3_SPAWN_GAP;
           spawnT3Enemy(W);
           t3Spawned++;
         }
@@ -3637,20 +3763,23 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
       spawnCoin(p.cx + (i - 2) * 0.8, p.cz, 1, 0.78, 0.6, 'jumpStompSquare' + i);
     }
   }
-  spawnCoin(2.75, SZ(102.2), 1, 1.65, 0.55, 'jumpStompSquareJumpRight');
+  // As 4 moedas elevadas ficam mais ALTAS sobre a grade dos 9 quadrados.
+  spawnCoin(2.75, SZ(102.2), 1, 2.55, 0.55, 'jumpStompSquareJumpRight');
   coinPickups[coinPickups.length - 1].requiresJump = true;
-  spawnCoin(-2.75, SZ(105.0), 1, 1.65, 0.55, 'jumpStompSquareJumpLeft');
+  spawnCoin(-2.75, SZ(105.0), 1, 2.55, 0.55, 'jumpStompSquareJumpLeft');
   coinPickups[coinPickups.length - 1].requiresJump = true;
   // Duas moedas BEM nas pontas da grade 3x3: uma longe à ESQUERDA, outra longe à
   // DIREITA, cada uma em distância e altura diferentes das duas que já ficam sobre
-  // a grade (d 102.2 / d 105.0, y 1.65). ID próprio para não bagunçar saves antigos.
-  spawnCoin(-3.7, SZ(101.2), 1, 1.45, 0.55, 'jumpStompSquareWideLeft');
+  // a grade (d 102.2 / d 105.0, y 2.55). ID próprio para não bagunçar saves antigos.
+  spawnCoin(-3.7, SZ(101.2), 1, 2.35, 0.55, 'jumpStompSquareWideLeft');
   coinPickups[coinPickups.length - 1].requiresJump = true;
-  spawnCoin(3.7, SZ(105.8), 1, 1.85, 0.55, 'jumpStompSquareWideRight');
+  spawnCoin(3.7, SZ(105.8), 1, 2.75, 0.55, 'jumpStompSquareWideRight');
   coinPickups[coinPickups.length - 1].requiresJump = true;
   // Removida a moeda mais próxima do upgrade da pisada forte; o slot preserva os IDs seguintes.
+  // Removida também a moeda do MEIO do corredor dos inimigos "só pisada forte" (slot null
+  // mantém os IDs das moedas seguintes).
   spawnCoinRow([
-    null, [ 0.75, 263.5, 1], [ 0.15, 260.5, 1], [ 0.00, 257.5, 1]
+    null, [ 0.75, 263.5, 1], null, [ 0.00, 257.5, 1]
   ]);
   // Inclui os drops ainda não criados, impedindo que sejam coletados de novo no DEV 2.
   const jumpToGunCoinIds = coinPickups.slice(jumpToGunCoinStart).map((cp) => cp.id);
@@ -3955,7 +4084,8 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
       const k = Math.min(1, st.t / WALK_T);
       if (st.phase === 'in') {
         character.position.lerpVectors(st.from, sh.inside, k);
-        character.rotation.y = Math.atan2(sh.side, 0);
+        // entra DE FRENTE para a porta (o modelo olha para -Z; +side = porta)
+        character.rotation.y = Math.atan2(-sh.side, 0);
         if (k >= 1) {
           st.phase = 'open'; character.visible = false;
           storeTab = 'upgrades'; storeMsgEl.textContent = '';
@@ -3964,6 +4094,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
       } else if (st.phase === 'out') {
         const outP = sh.door.clone(); outP.x -= sh.side * 0.25;
         character.position.lerpVectors(sh.inside, outP, k);
+        // sai DE COSTAS: continua virado para a porta/loja enquanto anda para fora
         character.rotation.y = Math.atan2(-sh.side, 0);
         if (k >= 1) {
           sh.armed = false; storeState = null; storeBusy = false;
@@ -4096,12 +4227,14 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
   }
   // PRIMEIRO checkpoint: no começo da plataforma dos monstros de chifre (T3),
   // logo antes do item da trava de mira que dispara a guerra.
-  checkpoints.push(spawnCheckpoint(2.2, 227.0,
-    'Check Point! Se você cair ou morrer, reaparece aqui mesmo — no começo da plataforma dos monstros de chifre.',
-    'Muito bem, seu primeiro Check point! Qualquer problema, você continua daqui. Tá indo bem.'));
+  const cpT3 = spawnCheckpoint(2.2, 227.0, 'Check Point!');
+  // A loja do T3 nasce DENTRO da plataforma. Antes ela era criada 1,6 un. à
+  // frente do checkpoint (z 228,6), além da borda da plataforma (z 228): a
+  // porta ficava no vão e não dava para entrar nem sair.
+  cpT3.shopOpts = { cx: 2.2, cz: 225.0, side: 1, doorX: 2.75 };
+  checkpoints.push(cpT3);
   // Checkpoint do fim da T4, ao lado DIREITO do item do dash.
-  checkpoints.push(spawnCheckpoint(2.35, 170.6,
-    'Check Point! Se você cair agora, reaparece aqui mesmo — logo ao lado do item do dash, na beirada da plataforma.'));
+  checkpoints.push(spawnCheckpoint(2.35, 170.6, 'Check Point!'));
   // ---- FASE CRIATIVA: 2 checkpoints AUTOMÁTICOS (ativam ao encostar; o pisão forte ainda não existe aqui) ----
   // Sem eles, cair no vazio mandaria o jogador de volta pro início da T1.
   (function () {
@@ -4116,6 +4249,11 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
       checkpoints.push(cp);
     }
   })();
+  // Todos os checkpoints se comportam como os primeiros: ativam só de ENCOSTAR,
+  // sem precisar do pisão forte e sem a explicação do guia.
+  for (const cp of checkpoints) {
+    if (!cp.auto) { cp.auto = true; cp.autoMsg = 'Check Point!'; }
+  }
   for (const cp of checkpoints) {
     if (cp.shopOpts) spawnShop(cp.shopOpts.cx, cp.shopOpts.cz, cp.shopOpts);
     else spawnShop(cp.mesh.position.x, cp.mesh.position.z + 1.6);
@@ -4523,7 +4661,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
   function bossFire(yawOff) {
     const origin = new THREE.Vector3();
     boss.mouth.getWorldPosition(origin);
-    const dir = new THREE.Vector3(character.position.x, character.position.y + 0.75, character.position.z).sub(origin).normalize();
+    const dir = new THREE.Vector3(character.position.x, character.position.y + 0.75 * HERO_SIZE_RATIO, character.position.z).sub(origin).normalize();
     if (yawOff) {
       const c = Math.cos(yawOff), s = Math.sin(yawOff);
       const nx = dir.x * c - dir.z * s, nz = dir.x * s + dir.z * c;
@@ -4641,7 +4779,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
       }
     }
     // encostar nele machuca
-    if (dist < 2.8 && character.position.y < 2.0) {
+    if (dist < playerContactRadius(2.8) && character.position.y < 2.0 * HERO_SIZE_RATIO) {
       takeHit();
       if (!boss.active || boss.mesh !== m) return;
     }
@@ -4862,15 +5000,21 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
   // PRIMEIRA PESSOA NO PC (câmera no nível mais próximo): estilo FPS com o mouse
   let fpDesk = false, fpDeskPrev = false, fpPitch = 0, mouseFire = false;
   window.addEventListener('mousemove', function (e) {
+    if (freeCamera) {
+      if (menuActive || document.pointerLockElement !== renderer.domElement) return;
+      freeYaw -= e.movementX * 0.0022;
+      freePitch = Math.max(-1.5, Math.min(1.5, freePitch - e.movementY * 0.0022));
+      return;
+    }
     if (!fpDesk || menuActive || document.pointerLockElement !== renderer.domElement) return;
     camYawTarget -= e.movementX * 0.0022;
     fpPitch = Math.max(-1.25, Math.min(1.25, fpPitch - e.movementY * 0.0022));
   });
   window.addEventListener('mousedown', function (e) {
-    if (!fpDesk || menuActive) return;
+    if ((!fpDesk && !freeCamera) || menuActive) return;
     if (document.pointerLockElement !== renderer.domElement) {
       try { renderer.domElement.requestPointerLock(); } catch (err) {}
-    } else if (e.button === 0) {
+    } else if (e.button === 0 && !freeCamera) {
       mouseFire = true;
     }
   });
@@ -4987,7 +5131,18 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
   // -------- VIDA (3 corações) --------
   let MAX_HEARTS = 3;
   let hearts = MAX_HEARTS;
-  const HURT_BLINK_TIME = 1.0;
+  // ---- ANIMAÇÃO DE DANO: cai sentado pra trás, fica sentado um instante e se levanta ----
+  // HURT_ANIM_TIME = duração TOTAL da queda (cair + sentar + levantar). Durante ela o herói pisca
+  // vermelho e fica sem controle; ao terminar já está de pé e pronto pra jogar. Ajuste o tempo aqui:
+  const HURT_ANIM_TIME   = 1.0;    // segundos (total)
+  const HURT_FALL_END    = 0.28;   // fração do tempo em que termina de cair (chega sentado)
+  const HURT_RISE_START  = 0.62;   // fração do tempo em que começa a se levantar
+  const HURT_KNOCK_SPEED = 4.0;    // empurrão pra trás (u/s), vai freando enquanto cai
+  const HURT_SIT_HIP     = 0.13;   // altura do quadril sentado
+  // Invencibilidade: pisca vermelho e não recebe dano por HURT_BLINK_TIME. São HURT_ANIM_TIME
+  // da animação de queda + 1 segundo extra, então o herói já está de pé e andando quando para de piscar.
+  const HURT_BLINK_TIME  = HURT_ANIM_TIME + 1.0;   // segundos piscando vermelho / invencível
+  let hurtAnim = false, hurtAnimTimer = 0, hurtKnockX = 0, hurtKnockZ = 0;
   let invulnTimer = 0;
 
   // -------- VIDAS (99) --------
@@ -4995,6 +5150,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
   let lives = MAX_LIVES;
 
   function onHeartsDepleted() {
+    hurtAnim = false; hurtSit = 0;
     playHurtSound();
     lives = Math.max(0, lives - 1);
     updateHeartsUI();
@@ -5016,6 +5172,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
     grounded = false;
     standingPlatform = null;
     hearts = MAX_HEARTS;
+    hurtAnim = false; hurtSit = 0;
     invulnTimer = HURT_BLINK_TIME;
     if (!checkpoints.some((c) => c.activated)) respawnAllEnemies();
     character.position.copy(checkpointPos);
@@ -5180,6 +5337,9 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
 
   let menuActive = true;
   let gameStarted = false;
+  let devSession = false;
+  let freeCamera = false;
+  let freeYaw = 0, freePitch = -0.25;
   let prevMenuBtn = false;
   let menuScreen = 'main';
   let menuMsg = '';
@@ -5199,9 +5359,12 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
     }
     if (menuScreen === 'dev') {
       return [
-        { id: 'dev:jump', label: 'Upgrade Pulo', sub: '(começa na fase criativa, com pulo + câmera)', x: 152, y: 230, w: 720, h: 130, selected: false },
-        { id: 'dev:pillars', label: 'Após os 5 Pilares', sub: '(checkpoint com ■ ▲ ● X já apertados)', x: 152, y: 400, w: 720, h: 130, selected: false },
-        { id: 'back', label: 'Voltar', x: 312, y: 620, w: 400, h: 90, selected: false },
+        { id: 'dev:jump', label: 'Upgrade Pulo', x: 152, y: 210, w: 720, h: 76, selected: false },
+        { id: 'dev:pillars', label: 'Após os 5 Pilares', x: 152, y: 302, w: 720, h: 76, selected: false },
+        { id: 'dev:aim', label: 'Batalha · Trava de Mira', x: 152, y: 394, w: 720, h: 76, selected: false },
+        { id: 'dev:after-blue', label: 'Após o Portão · Plataforma Azul', x: 152, y: 486, w: 720, h: 76, selected: false },
+        { id: 'dev:camera', label: 'Câmera Livre', x: 152, y: 578, w: 720, h: 76, selected: false },
+        { id: 'back', label: 'Voltar', x: 312, y: 675, w: 400, h: 60, selected: false },
       ];
     }
     const mainBtns = [
@@ -5213,6 +5376,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
     ];
     // botão DEV (atalhos de teste): só na tela inicial, antes de começar a partida
     if (!gameStarted) mainBtns.push({ id: 'dev', label: 'DEV', x: 836, y: 692, w: 150, h: 56, selected: false });
+    if (freeCamera) mainBtns.push({ id: 'camera:exit', label: 'Sair da Câmera Livre', x: 252, y: 685, w: 520, h: 60, selected: false });
     return mainBtns;
   }
   function menuRR(c, x, y, w, h, r) {
@@ -5259,7 +5423,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
         c.fillStyle = b.selected ? '#fff3df' : '#c9c9e6';
         c.fillText(b.sub, b.x + b.w / 2, b.y + 82);
       } else {
-        c.font = 'bold 46px sans-serif';
+        c.font = menuScreen === 'dev' ? 'bold 36px sans-serif' : 'bold 46px sans-serif';
         c.fillText(b.label, b.x + b.w / 2, b.y + b.h / 2 + 2);
       }
     }
@@ -5306,7 +5470,11 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
   );
   vrMenuPlane.renderOrder = 30;
   vrMenuPlane.visible = false;
-  dolly.add(vrMenuPlane);
+  // O painel fica no MUNDO (não dentro do dolly): a posição é calculada com
+  // camera.matrixWorld, que já inclui dolly + pose do headset. Antes ele era
+  // filho do dolly e recebia coordenadas de mundo, então aparecia com o
+  // deslocamento em dobro — longe do campo de visão no VR.
+  scene.add(vrMenuPlane);
   let vrMenuFrames = 0;
   const deskMouse = new THREE.Vector2(0, 0);
   let deskClick = false;
@@ -5349,13 +5517,18 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
     menuDom.style.display = 'none';
     const inXR = renderer.xr.isPresenting;
     const show = menuActive;
+    if (inXR) vrMenuPlane.scale.setScalar(1);
     vrMenuPlane.visible = show;
     for (const h of fpHands) h.ray.visible = show && inXR && !!h.ctrl.userData.hand;
     if (!show) { vrMenuFrames = 0; deskClick = false; return; }
     if (!inXR) {
-      vrMenuPlane.position.set(0, 0, -1.6).applyQuaternion(camera.quaternion);
-      vrMenuPlane.quaternion.copy(camera.quaternion);
+      vrMenuPlane.scale.setScalar(Math.min(1, camera.aspect * 2 * Math.tan(camera.fov * Math.PI / 360) * 0.92));
       camera.updateMatrixWorld(true);
+      _mO.setFromMatrixPosition(camera.matrixWorld);
+      _mQ.setFromRotationMatrix(camera.matrixWorld);
+      _mD.set(0, 0, -1).applyQuaternion(_mQ);
+      vrMenuPlane.position.copy(_mO).addScaledVector(_mD, 1.6);
+      vrMenuPlane.quaternion.copy(_mQ);
       vrMenuPlane.updateWorldMatrix(true, false);
       _mRay.setFromCamera(deskMouse, camera);
       const dh = _mRay.intersectObject(vrMenuPlane, false)[0];
@@ -5366,7 +5539,9 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
       if (clicked && dHover) menuAction(dHover);
       return;
     }
-    if (vrMenuFrames < 40) placeVrMenu();
+    // Reposiciona SEMPRE (não só nos primeiros frames): assim o menu acompanha
+    // a cabeça e nunca fica perdido no mundo se o jogador olhar em volta.
+    placeVrMenu();
     vrMenuFrames++;
     vrMenuPlane.updateWorldMatrix(true, false);
     let hover = null, sel = null;
@@ -5432,11 +5607,40 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
       updateHeartsUI();
     } else if (id === 'dev') {
       menuScreen = 'dev';
+    } else if (id === 'camera:exit') {
+      window.location.reload(); return;
+    } else if (id === 'dev:camera') {
+      if (gameStarted) return;
+      devSession = true; freeCamera = true;
+      gameStarted = true; menuActive = false; menuScreen = 'main';
+      camPivot.position.set(character.position.x, character.position.y + 4, character.position.z + 6);
+      camPivot.rotation.set(0, freeYaw, 0);
+      dolly.position.set(0, 0, 0);
+      camera.rotation.set(freePitch, 0, 0);
+      refreshMenu(); return;
+    } else if (HeroDevModes.modes[id]) {
+      if (gameStarted) return;
+      devSession = true;
+      const preset = HeroDevModes.modes[id];
+      const devCoins = coinPickups.filter((cp) => cp.mesh.position.z >= 226).map((cp) => cp.id).concat(jumpToGunCoinIds);
+      if (loadGame(Object.assign({}, preset, { zs: Z_SHIFT, money: 0, coins: devCoins }))) {
+        t3WaveSpawned = true;
+        if (id === 'dev:aim') {
+          spawnT3Wave();
+          t3Delay = 0; t3State = 'fight'; t3SpawnTimer = 0.7;
+          t3ArmShow(T3_WAVES[0].ang);
+          spawnT3Enemy(T3_WAVES[0]); t3Spawned = 1;
+        } else {
+          t3ClearEnemies(); t3ArmOff(); t3SetBackStones(true);
+        }
+        gameStarted = true; menuActive = false; menuScreen = 'main'; refreshMenu(); initNpcAway(); return;
+      }
     } else if (id === 'dev:jump') {
       // DEV: começa na plaquinha (início da FASE CRIATIVA) já com CÂMERA + PULO comprados
       // e todas as moedas da T1 e das 4 tocas coletadas (35 = 15 da câmera + 20 do pulo => dinheiro 0).
       // A moedinha da ilhota do início fica de fora (não está no caminho).
       if (gameStarted) { menuMsg = 'DEV só vale na tela inicial (recarregue a página).'; refreshMenu(); return; }
+      devSession = true;
       const devCoins = coinPickups
         .filter((cp) => cp.mesh.position.z > STAGE_Z0 + 3 && cp.mesh.position.z < 340 + Z_SHIFT - 1)
         .map((cp) => cp.id);
@@ -5450,6 +5654,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
       // DEV 2: checkpoint logo após os 5 pilares, com QUADRADO, TRIÂNGULO, CÍRCULO e X já apertados.
       // As 22 moedas do trecho PULO -> ARMA já foram coletadas, sem comprar a PISADA FORTE.
       if (gameStarted) { menuMsg = 'DEV só vale na tela inicial (recarregue a página).'; refreshMenu(); return; }
+      devSession = true;
       const devCoins = coinPickups
         .filter((cp) => cp.mesh.position.z > STAGE_Z0 + 3 && cp.mesh.position.z < 340 + Z_SHIFT - 1)
         .map((cp) => cp.id).concat(jumpToGunCoinIds);
@@ -5488,6 +5693,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
 
   // ---- SALVAR / CARREGAR (nos checkpoints) ----
   function saveGame() {
+    if (devSession) return;
     try {
       localStorage.setItem(SAVE_KEY, JSON.stringify({
         x: checkpointPos.x, z: checkpointPos.z, zs: Z_SHIFT,
@@ -5781,6 +5987,189 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
       if (def && money >= def.price) buyCurrentUpgrade();
     }
   }
+
+  // -------- LOJA DAS CONSTRUÇÕES EM VR --------
+  // O painel HTML (#store-overlay) não é desenhado dentro do headset. Este
+  // painel 3D repete a loja (abas Upgrades/Armas) e é apontado pelo controle.
+  const vrStoreCanvas = document.createElement('canvas');
+  vrStoreCanvas.width = 1024; vrStoreCanvas.height = 1024;
+  const vrStoreCtx = vrStoreCanvas.getContext('2d');
+  const vrStoreTex = crispTex(new THREE.CanvasTexture(vrStoreCanvas));
+  const vrStorePlane = new THREE.Mesh(
+    new THREE.PlaneGeometry(1.55, 1.55),
+    new THREE.MeshBasicMaterial({ map: vrStoreTex, transparent: true, side: THREE.DoubleSide, depthTest: false, depthWrite: false })
+  );
+  vrStorePlane.renderOrder = 55;
+  vrStorePlane.visible = false;
+  scene.add(vrStorePlane);
+  let vrStoreHover = null;
+  let vrStoreWasOpen = false;
+  let vrStoreMenuPrev = true;
+  const vrStoreHits = [];
+  function vrStoreHit(px, py) {
+    for (let i = vrStoreHits.length - 1; i >= 0; i--) {
+      const b = vrStoreHits[i];
+      if (px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h) return b.id;
+    }
+    return null;
+  }
+  function vrStoreEllipsis(c, text, maxW) {
+    const s = String(text);
+    if (c.measureText(s).width <= maxW) return s;
+    let t = s;
+    while (t.length > 4 && c.measureText(t + '...').width > maxW) t = t.slice(0, -1);
+    return t + '...';
+  }
+  function drawVrStore() {
+    const c = vrStoreCtx, W = vrStoreCanvas.width, H = vrStoreCanvas.height;
+    vrStoreHits.length = 0;
+    c.clearRect(0, 0, W, H);
+    vrRoundRect(c, 10, 8, W - 20, H - 16, 34);
+    c.fillStyle = 'rgba(12,14,26,0.97)'; c.fill();
+    c.lineWidth = 6; c.strokeStyle = '#ffcc33'; c.stroke();
+    c.textAlign = 'left'; c.textBaseline = 'alphabetic';
+    c.fillStyle = '#ffcc33'; c.font = 'bold 52px Verdana, sans-serif';
+    c.fillText('LOJA', 56, 84);
+    c.textAlign = 'right'; c.fillStyle = '#7dff9a'; c.font = 'bold 36px Verdana, sans-serif';
+    c.fillText('Moedas: ' + money, W - 56, 80);
+    // abas
+    const tabs = [{ id: 'upgrades', label: 'UPGRADES' }, { id: 'weapons', label: 'ARMAS' }];
+    for (let i = 0; i < tabs.length; i++) {
+      const t = tabs[i], x = 56 + i * 470, y = 112, w = 440, h = 80;
+      const active = storeTab === t.id;
+      vrRoundRect(c, x, y, w, h, 18);
+      c.fillStyle = active ? '#ffcc33' : 'rgba(30,34,52,0.9)'; c.fill();
+      c.lineWidth = 4; c.strokeStyle = active ? '#fff3b0' : '#ffcc33'; c.stroke();
+      c.fillStyle = active ? '#241a00' : '#ffcc33';
+      c.font = 'bold 32px Verdana, sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle';
+      c.fillText(t.label, x + w / 2, y + h / 2 + 2);
+      vrStoreHits.push({ id: 'tab:' + t.id, x: x, y: y, w: w, h: h });
+    }
+    // itens da aba atual
+    const items = storeItems();
+    const rowX = 56, rowW = W - 112, rowY = 212, rowH = 88, rowStep = 94;
+    c.textBaseline = 'alphabetic';
+    for (let i = 0; i < items.length && i < 7; i++) {
+      const it = items[i], def = it.def, y = rowY + i * rowStep;
+      const id = 'item:' + it.key;
+      const hov = vrStoreHover === id;
+      const canPay = money >= def.price;
+      vrRoundRect(c, rowX, y, rowW, rowH, 16);
+      c.fillStyle = it.owned ? 'rgba(32,74,46,0.9)'
+        : (hov ? 'rgba(66,92,140,0.97)' : 'rgba(26,32,50,0.94)');
+      c.fill();
+      c.lineWidth = hov ? 5 : 3;
+      c.strokeStyle = it.owned ? '#3ddc63' : (hov ? '#ffffff' : 'rgba(255,204,51,0.5)');
+      c.stroke();
+      c.textAlign = 'left';
+      c.fillStyle = it.owned ? '#9df5b0' : '#ffe066';
+      c.font = 'bold 30px Verdana, sans-serif';
+      c.fillText(def.title, rowX + 22, y + 38);
+      c.fillStyle = it.owned ? 'rgba(200,255,215,0.75)' : '#b9c4dd';
+      c.font = '18px Verdana, sans-serif';
+      c.fillText(vrStoreEllipsis(c, def.desc, rowW - 300), rowX + 22, y + 70);
+      c.textAlign = 'right';
+      c.font = 'bold 26px Verdana, sans-serif';
+      c.fillStyle = it.owned ? '#7dff9a' : (canPay ? '#ffffff' : '#ff8a8a');
+      c.fillText(it.owned ? 'COMPRADO' : (def.price > 0 ? def.price + ' moedas' : 'GRÁTIS'),
+        rowX + rowW - 22, y + 54);
+      if (!it.owned) vrStoreHits.push({ id: id, x: rowX, y: y, w: rowW, h: rowH });
+    }
+    // aviso (faltam moedas / comprado)
+    c.textAlign = 'center'; c.textBaseline = 'alphabetic';
+    c.font = 'bold 24px Verdana, sans-serif'; c.fillStyle = '#ffb347';
+    const msg = storeMsgEl.textContent || '';
+    if (msg) c.fillText(vrStoreEllipsis(c, msg, W - 120), W / 2, 900);
+    // sair
+    const bx = W / 2 - 220, by = 916, bw = 440, bh = 74;
+    const exHov = vrStoreHover === 'exit';
+    vrRoundRect(c, bx, by, bw, bh, 20);
+    c.fillStyle = exHov ? '#e05555' : '#cc3333'; c.fill();
+    c.lineWidth = exHov ? 5 : 3; c.strokeStyle = exHov ? '#ffffff' : 'rgba(0,0,0,0.35)'; c.stroke();
+    c.fillStyle = '#ffffff'; c.font = 'bold 32px Verdana, sans-serif';
+    c.textAlign = 'center'; c.textBaseline = 'middle';
+    c.fillText('SAIR DA LOJA', W / 2, by + bh / 2 + 2);
+    vrStoreHits.push({ id: 'exit', x: bx, y: by, w: bw, h: bh });
+    vrStoreTex.needsUpdate = true;
+  }
+  function vrStoreTabTo(tab) {
+    if (storeTab === tab) return;
+    storeTab = tab; storeMsgEl.textContent = '';
+    renderStore();
+    drawVrStore();
+  }
+  function vrStoreBuy(key) {
+    const it = storeItems().find(function (x) { return x.key === key; });
+    if (!it || it.owned) { drawVrStore(); return; }
+    if (money < it.def.price) {
+      storeMsgEl.textContent = 'Faltam ' + (it.def.price - money) + ' moedas para ' + it.def.title + '.';
+      drawVrStore(); return;
+    }
+    money -= it.def.price; updateMoneyUI();
+    it.buy(); playPickupSound(); saveGame();
+    storeMsgEl.textContent = it.def.title + ' comprado!';
+    drawVrStore();
+  }
+  function vrStoreAction(id) {
+    if (!id) return;
+    if (id === 'exit') { exitStore(); return; }
+    if (id === 'tab:upgrades') { vrStoreTabTo('upgrades'); return; }
+    if (id === 'tab:weapons') { vrStoreTabTo('weapons'); return; }
+    if (id.indexOf('item:') === 0) vrStoreBuy(id.slice(5));
+  }
+  const _vsO = new THREE.Vector3(), _vsQ = new THREE.Quaternion(), _vsD = new THREE.Vector3();
+  const _vsRay = new THREE.Raycaster();
+  function updateVrStore(xrIn) {
+    const open = !!(storeState && storeState.phase === 'open');
+    const show = open && renderer.xr.isPresenting;
+    vrStorePlane.visible = show;
+    if (!show) {
+      if (vrStoreWasOpen) { vrStoreWasOpen = false; vrStoreHover = null; }
+      return;
+    }
+    for (const h of fpHands) if (h.ray) h.ray.visible = h.ray.visible || show;
+    if (!vrStoreWasOpen) {
+      vrStoreWasOpen = true;
+      vrStoreHover = null;
+      vrStoreMenuPrev = true;
+      for (const h of fpHands) h.storePrev = true;
+      drawVrStore();
+    }
+    // botão de menu do controle (Y) também sai, para ninguém ficar preso na loja
+    const mb = !!xrIn.menuBtn;
+    if (mb && !vrStoreMenuPrev) { vrStoreMenuPrev = mb; exitStore(); return; }
+    vrStoreMenuPrev = mb;
+    // painel sempre à frente da cabeça; só o yaw conta (não inclina ao olhar)
+    _vsO.setFromMatrixPosition(camera.matrixWorld);
+    _vsQ.setFromRotationMatrix(camera.matrixWorld);
+    _vsD.set(0, 0, -1).applyQuaternion(_vsQ);
+    _vsD.y = 0;
+    if (_vsD.lengthSq() < 0.0001) _vsD.set(0, 0, -1);
+    _vsD.normalize();
+    vrStorePlane.position.set(_vsO.x + _vsD.x * 1.55, _vsO.y - 0.06, _vsO.z + _vsD.z * 1.55);
+    vrStorePlane.rotation.set(0, Math.atan2(-_vsD.x, -_vsD.z), 0);
+    vrStorePlane.updateWorldMatrix(false, false);
+    let hover = null, sel = null;
+    for (const h of fpHands) {
+      const hand = h.ctrl.userData.hand;
+      if (!hand) { h.storePrev = false; continue; }
+      const pressed = hand === 'right' ? !!xrIn.shootBtn : !!xrIn.triggerLeftBtn;
+      h.ctrl.updateWorldMatrix(true, false);
+      h.ctrl.getWorldPosition(_vsO);
+      h.ctrl.getWorldQuaternion(_vsQ);
+      _vsD.set(0, 0, -1).applyQuaternion(_vsQ);
+      _vsRay.set(_vsO, _vsD);
+      const hit = _vsRay.intersectObject(vrStorePlane, false)[0];
+      if (hit && hit.uv) {
+        const id = vrStoreHit(hit.uv.x * vrStoreCanvas.width, (1 - hit.uv.y) * vrStoreCanvas.height);
+        if (id) { hover = id; if (pressed && !h.storePrev) sel = id; }
+      }
+      h.storePrev = pressed;
+    }
+    if (hover !== vrStoreHover) { vrStoreHover = hover; drawVrStore(); }
+    if (sel) vrStoreAction(sel);
+  }
+  drawVrStore();
 
 
   function showDialogue(text, opts) {
@@ -6288,12 +6677,36 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
     }
     playHurtSound();
     invulnTimer = HURT_BLINK_TIME;
-    const kb = forwardVectorFromAngle(facingAngle);
-    character.position.x -= kb.x * 0.18;
-    character.position.z -= kb.z * 0.18;
-    velocityY = 1.8;
+    // começa a animação de dano: empurrado pra trás (oposto ao que está olhando), cai sentado e levanta
+    const kb = forwardVectorFromAngle(aimLocked ? lockedFacingAngle : facingAngle);
+    hurtKnockX = -kb.x; hurtKnockZ = -kb.z;
+    hurtAnim = true; hurtAnimTimer = 0; hurtSit = 0;
+    dashing = false; dashTimer = 0; dashVisual = 0;
+    dashMomentumActive = false; dashMomentumX = 0; dashMomentumZ = 0;
+    crouching = false; jumping = false; jumpFull = false;
+    velocityY = 1.6;
     grounded = false;
     standingPlatform = null;
+  }
+
+  // mesmos bloqueios de portão/limites do movimento normal (usado no empurrão do dano)
+  function clampToWorldGates() {
+    const p = character.position;
+    p.x = Math.max(-42, Math.min(WORLD_MAX_X, p.x));
+    p.z = Math.max(85, Math.min(342 + Z_SHIFT, p.z));
+    if (!redDoorOpen && p.z < 95) p.z = 95;
+    if (!t2GateOpen && p.z < 252) p.z = 252;
+    if (!t3GateOpen && p.z < 204.5) p.z = 204.5;
+    if (!dashGateOpen && p.z < 155) p.z = 155;
+    if (redDoorOpen && !blueDoorOpen && p.z < 92) p.z = 92;
+    if (!redDoorOpen && p.z >= 95 && p.z <= 99) {
+      const maxX = 3.5 + 6.5 * ((p.z - 95) / 4);
+      if (Math.abs(p.x) > maxX) p.x = Math.sign(p.x) * maxX;
+    }
+    if (redDoorOpen && !blueDoorOpen && p.z >= 92 && p.z <= 99) {
+      const maxX = 3.5 + 6.5 * ((p.z - 92) / 7);
+      if (Math.abs(p.x) > maxX) p.x = Math.sign(p.x) * maxX;
+    }
   }
 
   function winGame() {
@@ -6316,6 +6729,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
     } else if (e.code === 'Tab') e.preventDefault();
   });
   window.addEventListener('keyup',   (e) => { keys[e.code] = false; });
+  window.addEventListener('blur', () => { for (const key in keys) keys[key] = false; });
 
   renderer.domElement.addEventListener('click', () => { ensureAudio(); });
 
@@ -6439,10 +6853,38 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
 
     { const mb = !!xr.menuBtn; if (mb && !prevMenuBtn) toggleGameMenu(); prevMenuBtn = mb; }
     updateMenu(xr);
+    if (freeCamera) {
+      if (!menuActive) {
+        let lookX = xr.rightStickX, lookY = xr.rightStickY;
+        if (navigator.getGamepads && !renderer.xr.isPresenting) {
+          for (const gp of navigator.getGamepads()) {
+            if (!gp) continue;
+            if (Math.abs(gp.axes[2] || 0) > 0.15) lookX += gp.axes[2];
+            if (Math.abs(gp.axes[3] || 0) > 0.15) lookY += gp.axes[3];
+          }
+        }
+        freeYaw -= (lookX + (keys['ArrowRight'] ? 1 : 0) - (keys['ArrowLeft'] ? 1 : 0)) * dt * 1.8;
+        freePitch = Math.max(-1.5, Math.min(1.5, freePitch - (lookY + (keys['ArrowDown'] ? 1 : 0) - (keys['ArrowUp'] ? 1 : 0)) * dt * 1.8));
+        const next = HeroDevModes.advanceCamera(camPivot.position, freeYaw, renderer.xr.isPresenting ? 0 : freePitch, {
+          x: (keys['KeyD'] ? 1 : 0) - (keys['KeyA'] ? 1 : 0) + xr.moveX + pad.moveX,
+          z: (keys['KeyS'] ? 1 : 0) - (keys['KeyW'] ? 1 : 0) + xr.moveY + pad.moveY,
+          y: (keys['KeyE'] || keys['Space'] || xr.jumpBtn || pad.jumpBtn ? 1 : 0) - (keys['KeyQ'] || keys['ControlLeft'] || xr.gripLeftBtn ? 1 : 0),
+          fast: !!(keys['ShiftLeft'] || keys['ShiftRight'] || xr.gripRightBtn)
+        }, dt);
+        camPivot.position.set(next.x, next.y, next.z);
+        camPivot.rotation.y = freeYaw;
+        if (!renderer.xr.isPresenting) camera.rotation.set(freePitch, 0, 0);
+      }
+      scene.updateMatrixWorld(true);
+      updateDistanceCull();
+      renderer.render(scene, camera);
+      return;
+    }
     if (lastMoneyShown !== money) { lastMoneyShown = money; drawMoneyCanvas(); }
     updateVrCaption();
     updateVrShop(xr, pad);
     updateStores(dt);
+    updateVrStore(xr);
 
     // -------- diálogo: pausa o jogo e espera o jogador dispensar --------
     if (dialogueActive) {
@@ -6488,6 +6930,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
 
       moveX += pad.moveX;
       moveZ += pad.moveY;
+      if (hurtAnim) { moveX = 0; moveZ = 0; }   // sem controle durante a animação de dano
 
       // Velocidade igual em qualquer direção: o vetor de entrada nunca passa de
       // comprimento 1 (antes, na diagonal ele chegava a ~1.41 e andava mais rápido).
@@ -6626,7 +7069,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
       character.rotation.y = aimLocked ? lockedFacingAngle : facingAngle;
 
       // -------- agachar / dash / pancada forte no ar --------
-      const crouchPressed = keys['KeyO'] || keys['ArrowDown'] || xr.triggerLeftBtn;
+      const crouchPressed = !hurtAnim && (keys['KeyO'] || keys['ArrowDown'] || xr.triggerLeftBtn);
       const crouchJustPressed = crouchPressed && !prevCrouchPressed;
       prevCrouchPressed = crouchPressed;
       const moving = moveX !== 0 || moveZ !== 0;
@@ -6741,7 +7184,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
       }
 
       // -------- pular --------
-      const jumpBtnBase = keys['KeyI'] || keys['KeyB'] || keys['ArrowUp'] || xr.jumpBtn || pad.jumpBtn;
+      const jumpBtnBase = !hurtAnim && (keys['KeyI'] || keys['KeyB'] || keys['ArrowUp'] || xr.jumpBtn || pad.jumpBtn);
       const jumpPressed = jumpBtnBase && hasJumpAbility;
       if (jumpPressed && (grounded || dashing || dashJumpGrace > 0)) {
         velocityY = (dashing || dashJumpGrace > 0 || crouching) ? DASH_JUMP_SPEED : JUMP_SPEED;
@@ -6794,7 +7237,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
 
       // -------- atirar (com arma) --------
       if (shootCooldown > 0) shootCooldown -= dt;
-      const shootPressed = keys['KeyJ'] || keys['KeyF'] || keys['KeyV'] || keys['ArrowLeft'] || mouseFire || xr.shootBtn || pad.shootBtn;
+      const shootPressed = !hurtAnim && (keys['KeyJ'] || keys['KeyF'] || keys['KeyV'] || keys['ArrowLeft'] || mouseFire || xr.shootBtn || pad.shootBtn);
       if (hasGun && shootPressed && shootCooldown <= 0) {
         let fwd = forwardVectorFromAngle(aimLocked ? lockedFacingAngle : facingAngle);
         const origin = new THREE.Vector3();
@@ -6889,11 +7332,12 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
       if (dashJumpGrace > 0) dashJumpGrace -= dt;
       // RAISED: pouso nas plataformas altas
       let landedRaised = null;
-      if (!(dashing && dashStartedOnGround) && !fallingIntoPit) {
+      if (!(dashing && dashStartedOnGround)) {
         landedRaised = raisedUnder(character.position.x, character.position.z, prevFrameY, character.position.y, velocityY);
         if (landedRaised) {
           character.position.y = landedRaised.y;
           velocityY = 0;
+          fallingIntoPit = false; // caiu andando de uma borda: ainda pode pousar na plataforma de baixo
           jumping = false; jumpFull = false; doubleJumpUsed = false;
           dashMomentumActive = false; dashMomentumX = 0; dashMomentumZ = 0;
           if (groundPounding) { groundPounding = false; spawnImpactEffect(character.position); playPoundLandSound(); }
@@ -6995,12 +7439,53 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
       upperBody.position.y = HERO_HIP_G - legHeightLost + runVisual * Math.abs(Math.sin(stridePhase)) * 0.07; // quique da corrida
       upperBody.rotation.x = -crouchVisual * CROUCH_LEAN - dashVisual * DASH_LEAN - runVisual * RUN_LEAN;
 
+      // -------- animação de dano: cai sentado pra trás -> fica sentado -> levanta --------
+      if (hurtAnim) {
+        hurtAnimTimer += dt;
+        const u = Math.min(1, hurtAnimTimer / HURT_ANIM_TIME);
+        const clamp01 = (x) => Math.max(0, Math.min(1, x));
+        const sm = (x) => { x = clamp01(x); return x * x * (3 - 2 * x); };
+        const fallU = u / HURT_FALL_END;
+        const riseU = clamp01((u - HURT_RISE_START) / (1 - HURT_RISE_START));
+        hurtSit = sm(fallU) * (1 - sm(riseU));
+
+        // empurrão pra trás, vai freando até parar sentado
+        const knockEnd = HURT_FALL_END + 0.1;
+        if (u < knockEnd) {
+          const spd = HURT_KNOCK_SPEED * (1 - u / knockEnd);
+          character.position.x += hurtKnockX * spd * dt;
+          character.position.z += hurtKnockZ * spd * dt;
+          clampToWorldGates();
+        }
+
+        // pernas esticadas pra frente; quadril desce junto (pés ficam no chão ao levantar)
+        const th = hurtSit * 1.5;
+        legL.rotation.x = th; legR.rotation.x = th;
+        legL.scale.y = 1; legR.scale.y = 1;
+        legL.position.y = LEG_HEIGHT / 2; legR.position.y = LEG_HEIGHT / 2;
+        upperBody.position.y = HERO_HIP_G * Math.cos(th) + HURT_SIT_HIP * Math.sin(th);
+
+        // tronco: tomba pra trás no impacto, assenta, e ao levantar dá uma "impulsionada" pra frente
+        const impact = 1 - sm((u - HURT_FALL_END) / 0.12);
+        upperBody.rotation.x = hurtSit * (0.08 + 0.3 * impact) - 0.5 * Math.sin(Math.PI * riseU);
+
+        // braços: balançam pro alto na queda, depois apoiam atrás
+        const flail = 1 - sm(u / 0.35);
+        armL.rotation.x = 2.2 * flail - 0.7 * (1 - flail) * hurtSit;
+        armR.rotation.x = armL.rotation.x;
+
+        if (hurtAnimTimer >= HURT_ANIM_TIME) {
+          hurtAnim = false; hurtSit = 0;
+          legL.rotation.x = 0; legR.rotation.x = 0;
+        }
+      }
+
       if (character.position.y < -7) {
         respawnFromPit();
       }
 
       // Zona de quique: os pés precisam estar perto da cabeça do inimigo.
-      const STOMP_ZONE = 0.5;
+      const STOMP_ZONE = 0.5 * HERO_SIZE_RATIO;
       function meleeContact(topY) {
         if (grounded) return 'hit';
         if (velocityY >= 0) return 'none';
@@ -7035,10 +7520,10 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
         const headY = h.pivotY - Math.cos(angle) * h.armLen;
         const dx = character.position.x - headX;
         const dz = character.position.z - h.z;
-        const dy = (character.position.y + 0.65) - headY;
-        const hitX = h.type === 'axe' ? 0.85 : 0.92;
-        const hitZ = h.type === 'axe' ? 0.55 : 0.68;
-        const hitY = 0.85;
+        const dy = (character.position.y + 0.65 * HERO_SIZE_RATIO) - headY;
+        const hitX = playerContactRadius(h.type === 'axe' ? 0.85 : 0.92);
+        const hitZ = playerContactRadius(h.type === 'axe' ? 0.55 : 0.68);
+        const hitY = 0.85 * HERO_SIZE_RATIO;
         if (Math.abs(dx) < hitX && Math.abs(dz) < hitZ && Math.abs(dy) < hitY) {
           if (h.type === 'axe') {
             takeHit(2);
@@ -7101,7 +7586,8 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
             }
             const cdx = character.position.x - ne.mesh.position.x;
             const cdz = character.position.z - ne.mesh.position.z;
-            if (cdx * cdx + cdz * cdz < ne.stompRadius * ne.stompRadius) {
+            const contactRadius = playerContactRadius(ne.stompRadius);
+            if (cdx * cdx + cdz * cdz < contactRadius * contactRadius) {
               const contact = meleeContact(ne.mesh.position.y + ne.stompTopOffset);
               if (contact === 'stomp') {
                 ne.alive = false;
@@ -7188,7 +7674,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
               cp.z += dz / distance * step;
             }
           }
-          ne.mesh.position.y = ne.groundY + Math.abs(Math.sin(t * 12 + ne.eggPhase)) * 0.035;
+          ne.mesh.position.y = ne.groundY + ne.floatY + Math.abs(Math.sin(t * 12 + ne.eggPhase)) * 0.035;
         } else if (ne.approach) {
           const tdx = character.position.x - ne.mesh.position.x;
           const tdz = character.position.z - ne.mesh.position.z;
@@ -7217,7 +7703,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
           if (ne.highFlyer && !ne.descended && tdist < 4.0) ne.descended = true;
           if (ne.targetY !== undefined) {
             // os que vêm de cima voam alto e DESCEM ao chegar perto do herói
-            const wantY = (ne.highFlyer && !ne.descended) ? ne.targetY : (ne.highFlyer ? 0 : ne.targetY);
+            const wantY = (ne.highFlyer && !ne.descended) ? ne.targetY : (ne.highFlyer ? BALL_FLOAT : ne.targetY);
             ne.mesh.position.y += (wantY - ne.mesh.position.y) * Math.min(1, (ne.descended ? 6 : 2.5) * dt);
           }
           if (ne.clampBox) {
@@ -7301,8 +7787,8 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
         const dz = character.position.z - ne.mesh.position.z;
         const distXZ = Math.sqrt(dx * dx + dz * dz);
         const eHigh = ne.horned && ne.mesh.position.y > 0.6 &&
-          Math.abs(ne.mesh.position.y + 0.45 - (character.position.y + 0.7)) > 0.95;
-        if (distXZ < 0.75 && !eHigh) {
+          Math.abs(ne.mesh.position.y + 0.45 - (character.position.y + 0.7 * HERO_SIZE_RATIO)) > 0.95 * HERO_SIZE_RATIO;
+        if (distXZ < playerContactRadius(0.75) && !eHigh) {
           const contact = meleeContact(ne.mesh.position.y + ne.enemyTopOffset);
           if (ne.horned) {
             if (contact !== 'none') {
@@ -7422,7 +7908,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
           const origin = se.mesh.position.clone().add(new THREE.Vector3(0, 0.8, 0));
           spawnEnemyProjectile(origin, dir);
         }
-        if (distXZ < 0.75) {
+        if (distXZ < playerContactRadius(0.75)) {
           const contact = meleeContact(0.9);
           if (contact === 'stomp') {
             se.hp -= groundPounding ? se.hp : 1;
@@ -7482,7 +7968,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
         const dx = character.position.x - fe.mesh.position.x;
         const dz = character.position.z - fe.mesh.position.z;
         const distXZ = Math.sqrt(dx * dx + dz * dz);
-        if (distXZ < 0.75) {
+        if (distXZ < playerContactRadius(0.75)) {
           const contact = meleeContact(0.9);
           if (contact !== 'none') {
             takeHit();
@@ -7537,7 +8023,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
             gd.mesh.rotation.y = Math.atan2(-nx, -nz);
           }
         }
-        if (gd.activated && distXZ < 0.8 && character.position.y <= 1.7) {
+        if (gd.activated && distXZ < playerContactRadius(0.8) && character.position.y <= 1.7 * HERO_SIZE_RATIO) {
           takeHit(3);
         }
         if (gd.stompCooldown > 0) gd.stompCooldown -= dt;
@@ -7545,7 +8031,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
 
       // -------- puzzle (P4): empurrar pedra na placa --------
       if (!puzzleSolved) {
-        const PUSH_R = 0.5, CHAR_R = 0.3, minD = PUSH_R + CHAR_R;
+        const PUSH_R = 0.5, CHAR_R = 0.3 * HERO_SIZE_RATIO, minD = PUSH_R + CHAR_R;
         if (fpBody) {
           for (const h of fpHands) {
             const hand = h.ctrl.userData.hand;
@@ -7733,7 +8219,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
         if (st.active) {
           const dx = character.position.x - st.mesh.position.x;
           const dz = character.position.z - st.mesh.position.z;
-          if (Math.sqrt(dx * dx + dz * dz) < 0.8 && character.position.y < 0.8) {
+          if (Math.sqrt(dx * dx + dz * dz) < playerContactRadius(0.8) && character.position.y < 0.8 * HERO_SIZE_RATIO) {
             takeHit();
           }
         }
@@ -8013,9 +8499,9 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
         const dz = character.position.z - p.mesh.position.z;
         const distXZ = Math.sqrt(dx * dx + dz * dz);
         const charFeet = character.position.y;
-        const charHead = character.position.y + 1.55;
-        const heightOverlap = p.mesh.position.y >= charFeet - 0.15 && p.mesh.position.y <= charHead;
-        if (distXZ < (p.r || 0.45) && heightOverlap) {
+        const charHead = character.position.y + 1.55 * HERO_SIZE_RATIO;
+        const heightOverlap = p.mesh.position.y >= charFeet - 0.15 * HERO_SIZE_RATIO && p.mesh.position.y <= charHead;
+        if (distXZ < playerContactRadius(p.r || 0.45) && heightOverlap) {
           takeHit();
           scene.remove(p.mesh);
           removeEnemyProjectile(p);
@@ -8370,12 +8856,13 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
       });
     }
     buckets.forEach(function (b) {
-      const P = [], N = [];
+      const P = [], N = [], U = [], useUV = !!b.mat.map;
       let total = 0;
       for (const o of b.items) {
         const g = o.geometry.index ? o.geometry.toNonIndexed() : o.geometry.clone();
         g.applyMatrix4(o.matrixWorld);
         P.push(g.attributes.position.array); N.push(g.attributes.normal.array);
+        if (useUV) U.push(g.attributes.uv ? g.attributes.uv.array : new Float32Array(g.attributes.position.count * 2));
         total += g.attributes.position.array.length;
         g.dispose();
       }
@@ -8385,6 +8872,11 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
       const geo = new THREE.BufferGeometry();
       geo.setAttribute('position', new THREE.BufferAttribute(pa, 3));
       geo.setAttribute('normal', new THREE.BufferAttribute(na, 3));
+      if (useUV) {   // texturas: mantém as coordenadas UV ao fundir
+        const ua = new Float32Array(total / 3 * 2); let uo = 0;
+        for (const u of U) { ua.set(u, uo); uo += u.length; }
+        geo.setAttribute('uv', new THREE.BufferAttribute(ua, 2));
+      }
       geo.computeBoundingSphere();
       const mesh = new THREE.Mesh(geo, b.mat);
       mesh.matrixAutoUpdate = false;
@@ -8435,6 +8927,304 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
       if (c.mesh.layers.mask !== mask) c.mesh.layers.mask = mask;
     }
   }
+
+  // =========================================================================
+  // ★★★ AMBIENTAÇÃO DO CENÁRIO (v1 — protótipo de gráficos simples) ★★★
+  // NOTAS PARA QUALQUER IA/PESSOA QUE CONTINUAR (ler antes de mexer)
+  // =========================================================================
+  // PROBLEMA: a fase era só "pranchas flutuando" num céu azul vazio.
+  // SOLUÇÃO: este bloco (função buildAmbiente) cria um mundo ao redor sem tocar
+  // em NENHUMA plataforma, colisão ou lógica do jogo. Tudo aqui é só visual:
+  // sem colisão, sem nada que afete gameplay. Se algo der erro, o try/catch
+  // abaixo desliga a ambientação e o jogo roda normal.
+  //
+  // ┌─────────────────────────────────────────────────────────────────────┐
+  // │ PROGRESSO (atualizar SEMPRE que mexer — leia isto primeiro!)        │
+  // └─────────────────────────────────────────────────────────────────────┘
+  // ► VERSÃO ATUAL: v2   |   ESTOU FAZENDO AGORA: nada em andamento (v2 concluída)
+  // ► PRÓXIMO PASSO EXATO ao voltar os créditos: item "A FAZER" nº 1 (cachoeiras).
+  // ► AVISO: uma tentativa de pintar chão/plataformas de AREIA e pedras/pilares de
+  //   PEDRA foi DESFEITA a pedido do dono ("não gostei"). NÃO refazer. As cores
+  //   das plataformas e pedras do jogo são as ORIGINAIS; só a paleta C (abaixo) é do cenário.
+  //
+  // FEITO NA v1 (trecho inicial, Z 560 → 230; Z diminui conforme se avança):
+  //  [x] CÉU: cúpula em degradê (acompanha a câmera) + SOL + NUVENS que derivam.
+  //  [x] CHÃO DO VALE verde em Y = FLOOR_Y (-9) + RIO azul.
+  //  [x] BASES DE TERRA/PEDRA sob cada plataforma (acabou a "prancha flutuando").
+  //  [x] COLINAS, MONTANHAS (3 camadas, perspectiva atmosférica), ÁRVORES, ROCHAS/ARBUSTOS.
+  //  [x] Tudo "assado" (bake) em poucos meshes -> leve para o Quest 3.
+  //  [x] Nada é colocado em cima de plataformas (overlapsPlatform()).
+  //
+  // FEITO NA v2 (esta rodada):
+  //  [x] ESTENDIDO PARA A FASE INTEIRA: AMB.Z_MIN 225 -> 40 (até a arena final, P6/P7 em Z ~86..101),
+  //      quantidades de colinas/montanhas/árvores/rochas/nuvens aumentadas na mesma proporção.
+  //  [x] Bases de terra agora também sob o CAMINHO ESTREITO DO X (X_PATH_PLATFORMS, giradas 45°).
+  //  [x] Checagem de colisão visual ampliada: agora também evita X_PATH_PLATFORMS e as pedras
+  //      coloridas das pontes (bridgePlatforms, com folga p/ as que se movem) além de PLATFORMS/RAISED/CONNECTORS.
+  //  [x] MONTANHAS reposicionadas: antes giravam em volta do ponto de partida; agora ficam nas
+  //      LATERAIS (x grande) ao longo da fase toda e fecham o horizonte no começo e no fim.
+  //  [x] FLORES (4 cores) e COGUMELOS (vermelho de bolinhas) espalhados no vale e nas colinas.
+  //  [x] Variação de cor nas folhas (leaf4 amarelada, leaf5 azulada) p/ as árvores não ficarem iguais.
+  //
+  // A FAZER (em ordem; marque [x] quando terminar):
+  //  [ ] 1. Cachoeiras caindo dos penhascos/colinas até o rio (planos finos azul-claros + espuma).
+  //  [ ] 2. Pontes de madeira e cercas baixas em volta de algumas bases (só visual).
+  //  [ ] 3. Texturas/ruído nas colinas e no chão (CanvasTexture pequena, repetida) — hoje é cor chapada.
+  //  [ ] 4. Temas por REGIÃO trocando a PALETA C (neve, deserto, lava, cidade): ex. hub = deserto, arena final = lava.
+  //  [ ] 5. Animações leves FORA do bake: árvores balançando, pássaros, brilho na água (função do tempo, seguro p/ VR).
+  //  [ ] 6. Neblina: ainda NÃO usamos scene.fog p/ não mudar o visual do resto do jogo. Se quiser:
+  //         scene.fog = new THREE.Fog(0x8fd0e8, 90, 190)  (testar no Quest 3 antes).
+  //  [ ] 7. Reaproveitar a makeTree() antiga? Aqui as árvores são próprias (maiores) — decidir.
+  //  [ ] 8. Testar desempenho no Quest 3 (draw calls após o bake) e reduzir N_* se cair o FPS.
+  //  AJUSTES RÁPIDOS: objeto AMB logo abaixo (quantidades, alturas) e paleta C (cores).
+  //  Semente fixa (AMB.SEED) = o cenário é sempre igual; mude para variar.
+  // =========================================================================
+  (function buildAmbiente() {
+    try {
+      const AMB = {
+        SEED: 7,
+        Z_MIN: 40, Z_MAX: 560,         // faixa de Z coberta: fase inteira (início do jogo = Z 431.7; arena final ~Z 86..101)  [v1 era 225]
+        X_HALF: 230,                   // meia-largura coberta
+        FLOOR_Y: -9,                   // chão do vale (colunas da trilha terminam aqui)
+        N_HILLS: 56, N_MOUNT: 72, N_TREES: 300, N_ROCKS: 110, N_CLOUDS: 24, N_FLOWERS: 220, N_SHROOMS: 45,   // v2: ~1,55x da v1 (área maior)
+        PLATFORM_MARGIN: 5             // distância mínima entre massas de terreno e plataformas
+      };
+      // ---------- util ----------
+      let _s = AMB.SEED >>> 0;
+      const rnd = () => { _s |= 0; _s = (_s + 0x6D2B79F5) | 0; let t = Math.imul(_s ^ (_s >>> 15), 1 | _s); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+      const rr = (a, b) => a + (b - a) * rnd();
+      const matCache = {};
+      const M = (hex) => matCache[hex] || (matCache[hex] = new THREE.MeshStandardMaterial({ color: hex, flatShading: true, roughness: 1, metalness: 0 }));
+      const root = new THREE.Group();
+      root.userData.bake = true; root.userData.noCull = true;
+      const add = (geo, mat, x, y, z, sx, sy, sz, ry) => {
+        const m = new THREE.Mesh(geo, mat);
+        m.position.set(x, y, z); m.scale.set(sx || 1, sy || sx || 1, sz || sx || 1);
+        if (ry) m.rotation.y = ry;
+        root.add(m); return m;
+      };
+      // lista de retângulos "ocupados" (plataformas) para não enterrar nada nelas
+      const solids = [];
+      for (const p of PLATFORMS) solids.push({ cx: p.cx, cz: p.cz, hw: p.hw, hd: p.hd });
+      for (const r of RAISED) solids.push({ cx: r.cx, cz: r.cz, hw: r.hw, hd: r.hd });
+      for (const s of CONNECTORS) solids.push({ cx: s.x, cz: s.z, hw: s.r, hd: s.r });
+      // v2: caminho estreito do X (girado 45°: usa a maior meia-medida como caixa conservadora) e pedras das pontes (+folga p/ as que se movem)
+      for (const p of X_PATH_PLATFORMS) { const m = Math.max(p.hw, p.hd); solids.push({ cx: p.cx, cz: p.cz, hw: m, hd: m }); }
+      for (const b of bridgePlatforms) solids.push({ cx: b.baseX, cz: b.baseZ, hw: b.r + 2, hd: b.r + 2 });
+      const overlapsPlatform = (x, z, rad) => {
+        for (const s of solids) {
+          if (Math.abs(x - s.cx) < s.hw + rad + AMB.PLATFORM_MARGIN && Math.abs(z - s.cz) < s.hd + rad + AMB.PLATFORM_MARGIN) return true;
+        }
+        return false;
+      };
+      camera.far = 420; camera.updateProjectionMatrix();   // enxergar as montanhas distantes (antes: 200)
+      const FY = AMB.FLOOR_Y;
+      const zMid = (AMB.Z_MIN + AMB.Z_MAX) / 2, zLen = AMB.Z_MAX - AMB.Z_MIN;
+
+      // ---------- paleta (troque aqui para mudar o clima) ----------
+      const C = {
+        grass: 0x6dbb4a, grassDark: 0x4f9a3a, floor: 0x5fae44, river: 0x3fa7e0,
+        dirt: 0x8a6a45, dirtDark: 0x6e5236, rock: 0x8d8f93, rockDark: 0x6f7176,
+        trunk: 0x7a4f2a, leaf1: 0x2f9e44, leaf2: 0x3fb04f, leaf3: 0x238a3e, leafRound: 0x58b84a, leaf4: 0x7dbb3a, leaf5: 0x2f8a6a,
+        flowers: [0xffd23f, 0xff6f91, 0xffffff, 0xb388ff], shroomCap: 0xd9342b, shroomStem: 0xf2ead0, dotWhite: 0xffffff,
+        nearMount: 0x6f9a6a, midMount: 0x7f9bb0, farMount: 0xa3bdd6, snow: 0xf4f8fc
+      };
+
+      // ---------- chão do vale + rio ----------
+      add(new THREE.PlaneGeometry(AMB.X_HALF * 2, zLen), M(C.floor), 0, FY, zMid).rotation.x = -Math.PI / 2;
+      // variações de cor do chão (manchas) para não ficar um tapete liso
+      for (let i = 0; i < 26; i++) {
+        const x = rr(-AMB.X_HALF * 0.8, AMB.X_HALF * 0.8), z = rr(AMB.Z_MIN + 10, AMB.Z_MAX - 10);
+        const p = add(new THREE.CircleGeometry(rr(6, 16), 8), M(rnd() < 0.5 ? C.grassDark : C.grass), x, FY + 0.2, z);
+        p.rotation.x = -Math.PI / 2;
+      }
+      // rio em curva suave passando por baixo do caminho (segmentos retos)
+      for (let z = AMB.Z_MIN; z < AMB.Z_MAX; z += 12) {
+        const x = Math.sin(z * 0.035) * 9 + 4;
+        const seg = add(new THREE.PlaneGeometry(9, 13), M(C.river), x, FY + 0.4, z + 6);
+        seg.rotation.x = -Math.PI / 2; seg.rotation.z = -Math.cos(z * 0.035) * 0.32;
+      }
+
+      // ---------- bases de rocha sob as plataformas (sem "pranchas flutuando") ----------
+      // tronco de pirâmide: topo um pouco menor que a plataforma (esconde dentro dela), base 70%
+      const frustum = new THREE.CylinderGeometry(0.7071, 0.7071 * 0.62, 1, 4, 1);
+      frustum.rotateY(Math.PI / 4);                      // alinha os cantos com os eixos X/Z (largura 1 x profundidade 1)
+      let bases = 0;
+      for (const p of PLATFORMS) {
+        if (p.cz < AMB.Z_MIN || p.cz > AMB.Z_MAX) continue;
+        const h = (-0.85) - FY;                          // da base da prancha (y -1) até o chão do vale
+        const w = p.hw * 2 * 0.985, depth = p.hd * 2 * 0.985;
+        // plataformas longas: divide em blocos para a base ter relevo (sulcos entre blocos)
+        const nSeg = Math.max(1, Math.round(depth / 9));
+        const segLen = depth / nSeg;
+        for (let k = 0; k < nSeg; k++) {
+          const cz = p.cz - depth / 2 + segLen * (k + 0.5);
+          add(frustum, M(k % 2 ? C.dirt : C.dirtDark), p.cx, FY + h / 2 - 0.15, cz, w * rr(0.9, 1.05), h + 0.3, segLen);
+        }
+        // borda de grama escura logo abaixo da prancha
+        add(new THREE.BoxGeometry(p.hw * 2 + 0.25, 0.3, p.hd * 2 + 0.25), M(C.grassDark), p.cx, -1.0, p.cz);
+        bases++;
+      }
+      // v2: bases sob o caminho estreito do X (retângulos girados; sem dividir em blocos)
+      for (const p of X_PATH_PLATFORMS) {
+        if (p.cz < AMB.Z_MIN || p.cz > AMB.Z_MAX) continue;
+        const h = (-0.85) - FY;
+        add(frustum, M(C.dirtDark), p.cx, FY + h / 2 - 0.15, p.cz, p.hw * 2 * 0.985, h + 0.3, p.hd * 2 * 0.985, p.angle || 0);
+        bases++;
+      }
+
+      // ---------- colinas arredondadas (elipsóides) ----------
+      const hillGeo = new THREE.SphereGeometry(1, 10, 6);
+      const hills = [];
+      for (let i = 0, tries = 0; i < AMB.N_HILLS && tries < 600; tries++) {
+        const side = rnd() < 0.5 ? -1 : 1;
+        const x = side * rr(16, 70), z = rr(AMB.Z_MIN + 20, AMB.Z_MAX - 20);
+        const Rx = rr(9, 20), Rz = rr(9, 20), Hh = rr(7, 16);
+        if (overlapsPlatform(x, z, Math.max(Rx, Rz) * 0.8)) continue;
+        add(hillGeo, M(rnd() < 0.5 ? C.grass : C.grassDark), x, FY, z, Rx, Hh, Rz, rr(0, 3));
+        hills.push({ x, z, Rx, Rz, Hh }); i++;
+      }
+      // altura da superfície aproximada de uma colina (para pousar árvores/rochas)
+      const hillY = (x, z) => {
+        let best = FY;
+        for (const h of hills) {
+          const u = (x - h.x) / h.Rx, v = (z - h.z) / h.Rz, q = 1 - u * u - v * v;
+          if (q > 0.15) best = Math.max(best, FY + h.Hh * Math.sqrt(q) * 0.93);
+        }
+        return best;
+      };
+
+      // ---------- montanhas em 3 camadas ----------
+      const mountGeo = new THREE.ConeGeometry(1, 1, 6, 1);
+      const layers = [
+        { n: 0.28, dmin: 40, dmax: 85, hmin: 28, hmax: 52, rmin: 16, rmax: 26, col: C.nearMount, snow: 0 },
+        { n: 0.40, dmin: 85, dmax: 140, hmin: 45, hmax: 80, rmin: 24, rmax: 38, col: C.midMount, snow: 0.45 },
+        { n: 0.32, dmin: 140, dmax: 200, hmin: 60, hmax: 105, rmin: 34, rmax: 52, col: C.farMount, snow: 0.6 }
+      ];
+      for (const L of layers) {
+        const n = Math.round(AMB.N_MOUNT * L.n);
+        for (let i = 0, tries = 0; i < n && tries < 400; tries++) {
+          // v2: laterais (|x| grande) ao longo da fase toda; 25% fecham o horizonte no começo (Z>Z_MAX) e no fim (Z<Z_MIN)
+          const rad = rr(L.rmin, L.rmax), h = rr(L.hmin, L.hmax);
+          let x, z;
+          if (rnd() < 0.25) { x = rr(-220, 220); z = rnd() < 0.5 ? rr(AMB.Z_MAX + 30, AMB.Z_MAX + 130) : rr(AMB.Z_MIN - 130, AMB.Z_MIN - 30); }
+          else { x = (rnd() < 0.5 ? -1 : 1) * rr(L.dmin + 10, L.dmax + 60); z = rr(AMB.Z_MIN - 40, AMB.Z_MAX + 40); }
+          if (overlapsPlatform(x, z, rad * 0.85)) continue;
+          const ry = rr(0, 3);
+          add(mountGeo, M(L.col), x, FY + h / 2 - 1, z, rad, h, rad * rr(0.8, 1.2), ry);
+          if (rnd() < 0.55) add(mountGeo, M(L.col), x + rr(-rad, rad) * 0.7, FY + h * 0.3, z + rr(-rad, rad) * 0.7, rad * 0.6, h * 0.62, rad * 0.6, ry + 1);
+          if (L.snow && rnd() < L.snow) add(mountGeo, M(C.snow), x, FY + h * 0.86 - 1, z, rad * 0.26, h * 0.3, rad * 0.26 * 1.0, ry);
+          i++;
+        }
+      }
+
+      // ---------- árvores (pinheiro e copa redonda) ----------
+      const trunkGeo = new THREE.CylinderGeometry(0.22, 0.3, 1.6, 5);
+      const coneGeo = new THREE.ConeGeometry(1, 1, 6);
+      const ballGeo = new THREE.IcosahedronGeometry(1, 0);
+      const putTree = (x, y, z, s) => {
+        add(trunkGeo, M(C.trunk), x, y + 0.8 * s, z, s);
+        if (rnd() < 0.62) {
+          const c = [C.leaf1, C.leaf2, C.leaf3, C.leaf4, C.leaf5][(rnd() * 5) | 0];   // v2: 5 tons
+          add(coneGeo, M(c), x, y + 2.2 * s, z, 1.5 * s, 2.4 * s, 1.5 * s);
+          add(coneGeo, M(c), x, y + 3.5 * s, z, 1.1 * s, 2.0 * s, 1.1 * s);
+        } else {
+          add(ballGeo, M(rnd() < 0.7 ? C.leafRound : C.leaf4), x, y + 2.5 * s, z, 1.7 * s, 1.5 * s, 1.7 * s, rnd() * 3);
+        }
+      };
+      for (let i = 0, tries = 0; i < AMB.N_TREES && tries < 2500; tries++) {
+        const x = rr(-110, 110), z = rr(AMB.Z_MIN, AMB.Z_MAX);
+        if (overlapsPlatform(x, z, 3)) continue;
+        const y = hillY(x, z);
+        if (y === FY && Math.abs(x - (Math.sin(z * 0.035) * 9 + 4)) < 8) continue;   // não planta árvore dentro do rio
+        // perto do caminho: árvores gigantes no vale (vistas de cima); longe: normais
+        putTree(x, y - 0.25, z, y === FY ? rr(0.9, 1.5) : rr(1.2, 2.2));
+        i++;
+      }
+
+      // ---------- rochas e arbustos ----------
+      const rockGeo = new THREE.DodecahedronGeometry(1, 0);
+      for (let i = 0, tries = 0; i < AMB.N_ROCKS && tries < 800; tries++) {
+        const x = rr(-100, 100), z = rr(AMB.Z_MIN, AMB.Z_MAX);
+        if (overlapsPlatform(x, z, 2)) continue;
+        const y = hillY(x, z), s = rr(0.8, 2.6);
+        if (rnd() < 0.7) add(rockGeo, M(rnd() < 0.5 ? C.rock : C.rockDark), x, y + s * 0.3, z, s * 1.3, s * 0.8, s, rnd() * 3);
+        else add(ballGeo, M(C.leaf3), x, y + s * 0.5, z, s * 1.4, s * 0.9, s * 1.4, rnd() * 3);   // arbusto
+        i++;
+      }
+
+      // ---------- v2: flores e cogumelos (só visual, assados no bake) ----------
+      const stemGeo = new THREE.CylinderGeometry(0.04, 0.05, 1, 4);
+      const petalGeo = new THREE.IcosahedronGeometry(1, 0);
+      const capGeo = new THREE.SphereGeometry(1, 8, 4, 0, Math.PI * 2, 0, Math.PI / 2);
+      const inRiver = (x, z) => Math.abs(x - (Math.sin(z * 0.035) * 9 + 4)) < 6;
+      for (let i = 0, tries = 0; i < AMB.N_FLOWERS && tries < 1500; tries++) {
+        const x = rr(-100, 100), z = rr(AMB.Z_MIN, AMB.Z_MAX);
+        if (overlapsPlatform(x, z, 1) || inRiver(x, z)) continue;
+        const y = hillY(x, z), s2 = rr(0.8, 1.4);
+        add(stemGeo, M(C.leaf3), x, y + 0.25 * s2, z, s2 * 0.6, 0.5 * s2, s2 * 0.6);
+        add(petalGeo, M(C.flowers[(rnd() * C.flowers.length) | 0]), x, y + 0.55 * s2, z, 0.2 * s2, 0.16 * s2, 0.2 * s2, rnd() * 3);
+        i++;
+      }
+      for (let i = 0, tries = 0; i < AMB.N_SHROOMS && tries < 800; tries++) {
+        const x = rr(-100, 100), z = rr(AMB.Z_MIN, AMB.Z_MAX);
+        if (overlapsPlatform(x, z, 1.5) || inRiver(x, z)) continue;
+        const y = hillY(x, z), s2 = rr(0.7, 1.6);
+        add(stemGeo, M(C.shroomStem), x, y + 0.3 * s2, z, s2 * 3.2, 0.6 * s2, s2 * 3.2);
+        add(capGeo, M(C.shroomCap), x, y + 0.55 * s2, z, 0.55 * s2, 0.4 * s2, 0.55 * s2);
+        add(petalGeo, M(C.dotWhite), x + 0.18 * s2, y + 0.85 * s2, z + 0.1 * s2, 0.07 * s2, 0.05 * s2, 0.07 * s2);
+        add(petalGeo, M(C.dotWhite), x - 0.15 * s2, y + 0.82 * s2, z - 0.12 * s2, 0.06 * s2, 0.05 * s2, 0.06 * s2);
+        i++;
+      }
+      scene.add(root);
+
+      // ---------- céu: cúpula em degradê que segue a câmera ----------
+      const skyGeo = new THREE.SphereGeometry(170, 20, 10);
+      const pos = skyGeo.attributes.position, col = new Float32Array(pos.count * 3);
+      const top = new THREE.Color(0x3f8fd8), hor = new THREE.Color(0x8fd0e8), low = new THREE.Color(0xcfeaf0), tmp = new THREE.Color();
+      for (let i = 0; i < pos.count; i++) {
+        const t = pos.getY(i) / 170;                      // -1..1
+        if (t >= 0) tmp.copy(hor).lerp(top, Math.pow(t, 0.6)); else tmp.copy(hor).lerp(low, Math.min(1, -t * 2));
+        col[i * 3] = tmp.r; col[i * 3 + 1] = tmp.g; col[i * 3 + 2] = tmp.b;
+      }
+      skyGeo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+      const sky = new THREE.Mesh(skyGeo, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide, depthWrite: false, fog: false }));
+      sky.renderOrder = -10; sky.frustumCulled = false;
+      const _cp = new THREE.Vector3();
+      const clouds = [];
+      const t0 = performance.now();
+      sky.onBeforeRender = function (rdr, sc, cam) {
+        _cp.setFromMatrixPosition(cam.matrixWorld); sky.position.copy(_cp);
+        const t = (performance.now() - t0) / 1000;           // nuvens derivam devagar (função do tempo: seguro p/ 2 olhos no VR)
+        for (const c of clouds) c.g.position.x = ((c.x0 + t * c.v + 200) % 400) - 200;
+      };
+      scene.add(sky);
+
+      // sol (visual, não ilumina) e nuvens (grupos de esferas achatadas; fora do bake para poder mover)
+      const sun = new THREE.Mesh(new THREE.SphereGeometry(9, 16, 10), new THREE.MeshBasicMaterial({ color: 0xfff1a8, fog: false }));
+      sun.position.set(-70, 85, 300); scene.add(sun);
+      const halo = new THREE.Mesh(new THREE.SphereGeometry(15, 16, 10), new THREE.MeshBasicMaterial({ color: 0xfff7cc, transparent: true, opacity: 0.35, depthWrite: false, fog: false }));
+      halo.position.copy(sun.position); scene.add(halo);
+      const cloudMat = new THREE.MeshLambertMaterial({ color: 0xffffff, emissive: 0xbfd6e6, emissiveIntensity: 0.55, flatShading: true });
+      const puff = new THREE.IcosahedronGeometry(1, 1);
+      for (let i = 0; i < AMB.N_CLOUDS; i++) {
+        const g = new THREE.Group();
+        const n = 3 + ((rnd() * 3) | 0);
+        for (let k = 0; k < n; k++) {
+          const m = new THREE.Mesh(puff, cloudMat);
+          m.position.set(k * 4.5 - n * 2.2 + rr(-1, 1), rr(-0.8, 1), rr(-1.5, 1.5));
+          m.scale.set(rr(4, 7), rr(2.5, 4), rr(3, 5)); g.add(m);
+        }
+        const x0 = rr(-200, 200);
+        g.position.set(x0, rr(30, 75), rr(AMB.Z_MIN - 40, AMB.Z_MAX));
+        g.userData.noCull = true; scene.add(g);
+        clouds.push({ g, x0, v: rr(0.6, 1.6) });
+      }
+      console.log('[Ambientação v2] pronto: bases=' + bases + ', colinas=' + hills.length + ', objetos=' + root.children.length);
+    } catch (err) {
+      console.warn('[Ambientação] desligada por erro (o jogo continua normal):', err);
+    }
+  })();
 
   bakeStaticScenery();
   buildCullList();
