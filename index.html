@@ -514,13 +514,16 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
 
   // Tamanho único do herói: modelo, sombra e hitboxes seguem esta proporção.
   const HERO_BASE_SCALE = 0.8;
-  const HERO_SIZE_RATIO = 1.3; // 30% maior que a versão original
-  const HERO_MODEL_SCALE = HERO_BASE_SCALE * HERO_SIZE_RATIO; // 1,04 -> ~1,98 no jogo
+  const HERO_SIZE_RATIO = 1.0; // 1.0 = tamanho ORIGINAL (voltou ao original; antes era 1.3)
+  const HERO_MODEL_SCALE = HERO_BASE_SCALE * HERO_SIZE_RATIO; // 0,8 -> ~1,52 no jogo (original)
   const BASE_PLAYER_R = 0.34;
   const PLAYER_R = BASE_PLAYER_R * HERO_SIZE_RATIO;
   const PLAYER_RADIUS_DELTA = PLAYER_R - BASE_PLAYER_R;
   // Mantém o tamanho original dos inimigos/obstáculos e soma só o aumento do herói.
   function playerContactRadius(baseRadius) { return baseRadius + PLAYER_RADIUS_DELTA; }
+  // Altura extra que os inimigos BOLA e BOLA DE CHIFRES flutuam acima do chão (para o tiro em pé acertar).
+  // Para ajustar, mude só este número (0 = como era antes).
+  const BALL_FLOAT = 0.30;
 
   const START_POS   = new THREE.Vector3(0, 0, 331.7 + Z_SHIFT);
   // -------- CHECKPOINT (vale só durante a partida) --------
@@ -2511,7 +2514,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
       g.add(wingL, wingR);
     }
 
-    g.position.set(x, opts.flying ? (opts.flyHeight || 2.0) : (opts.groundY || 0), z);
+    g.position.set(x, opts.flying ? (opts.flyHeight || 2.0) : (opts.groundY || 0) + BALL_FLOAT, z);
     if (opts.stompOnly) {
       body.material = stompOnlyEnemyMat;
     }
@@ -2532,6 +2535,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
       cloudEnemy,
       eggScout,
       groundY: opts.groundY || 0,
+      floatY: opts.flying ? 0 : BALL_FLOAT,
       enemyTopOffset: opts.enemyTopOffset || 0.9,
       dropCoin: !!opts.dropCoin,
       dropCoinCount: opts.dropCoinCount || 1,
@@ -2933,14 +2937,15 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
   const T3_ARM_HW = 1.7;          // meia-largura do braço
   const T3_SPAWN_R = 20;          // distância (do centro) de onde os monstros aparecem
   const T3_PAD_Y = 3.0;           // altura inicial dos monstros (descem até o chão)
-  const T3_PER_WAVE = 10;
+  const T3_PER_WAVE = 5;
+  const T3_SPAWN_GAP = 1.0;       // segundos entre um monstro e outro na onda (o 1º nasce junto com o caminho; 0 = todos juntos)
   const T3_HIGH_Y = 2.2;          // altura dos monstros da volta à esquerda (≈ um pulo)
   const T3_WAVES = [];
   // Chifrudos: bem rápidos, mas ainda um fio mais lentos que o herói (MOVE_SPEED = 4.2).
-  // UMA volta de 360°: 1ª metade (0°–135°) vem por BAIXO (10 monstros, mais rápidos);
+  // UMA volta de 360°: 1ª metade (0°–135°) vem por BAIXO (5 monstros, mais rápidos);
   // 2ª metade (180°–315°) vem por CIMA (5 monstros) e desce perto do herói.
-  for (let k = 0; k < 4; k++) T3_WAVES.push({ ang: 45 * k, high: false, count: 10, speed: 4.0 + 0.04 * k });
-  for (let k = 4; k < 8; k++) T3_WAVES.push({ ang: 45 * k, high: true, count: 5, speed: 3.8 + 0.03 * (k - 4) });
+  for (let k = 0; k < 4; k++) T3_WAVES.push({ ang: 45 * k, high: false, count: T3_PER_WAVE, speed: 4.0 + 0.04 * k });
+  for (let k = 4; k < 8; k++) T3_WAVES.push({ ang: 45 * k, high: true, count: T3_PER_WAVE, speed: 3.8 + 0.03 * (k - 4) });
   let t3WaveSpawned = false;
   let t3Phase = 0;
   let t3Wave = 0, t3Spawned = 0, t3SpawnTimer = 0, t3Delay = 0, t3Hold = false;
@@ -3080,8 +3085,8 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
     ne.t3Wave = t3Wave;
     ne.lat = lat; ne.weavePhase = Math.random() * Math.PI * 2; ne.weaveFreq = 1.2 + Math.random() * 1.2;
     ne.highFlyer = !!W.high; ne.descended = false;
-    ne.mesh.position.y = W.high ? T3_PAD_Y : 0;
-    ne.targetY = W.high ? T3_HIGH_Y : 0;
+    ne.mesh.position.y = W.high ? T3_PAD_Y : BALL_FLOAT;
+    ne.targetY = W.high ? T3_HIGH_Y : BALL_FLOAT;
   }
   function startNextT3Phase() {
     t3Phase++;
@@ -3127,7 +3132,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
       t3WaveHint(t3Wave);
       // sem precisar ir até a ponta: a seta aparece e os monstros já começam a vir
       t3State = 'fight';
-      t3Spawned = 0; t3SpawnTimer = 1.0;
+      t3Spawned = 0; t3SpawnTimer = 0;   // os monstros já nascem junto com o caminho
       return;
     }
     if (t3State === 'arm') {
@@ -3147,8 +3152,8 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
       const W = T3_WAVES[t3Wave];
       if (t3Spawned < W.count) {
         t3SpawnTimer -= dt;
-        if (t3SpawnTimer <= 0) {
-          t3SpawnTimer = 0.7;
+        while (t3SpawnTimer <= 0 && t3Spawned < W.count) {
+          t3SpawnTimer += T3_SPAWN_GAP;
           spawnT3Enemy(W);
           t3Spawned++;
         }
@@ -7669,7 +7674,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
               cp.z += dz / distance * step;
             }
           }
-          ne.mesh.position.y = ne.groundY + Math.abs(Math.sin(t * 12 + ne.eggPhase)) * 0.035;
+          ne.mesh.position.y = ne.groundY + ne.floatY + Math.abs(Math.sin(t * 12 + ne.eggPhase)) * 0.035;
         } else if (ne.approach) {
           const tdx = character.position.x - ne.mesh.position.x;
           const tdz = character.position.z - ne.mesh.position.z;
@@ -7698,7 +7703,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
           if (ne.highFlyer && !ne.descended && tdist < 4.0) ne.descended = true;
           if (ne.targetY !== undefined) {
             // os que vêm de cima voam alto e DESCEM ao chegar perto do herói
-            const wantY = (ne.highFlyer && !ne.descended) ? ne.targetY : (ne.highFlyer ? 0 : ne.targetY);
+            const wantY = (ne.highFlyer && !ne.descended) ? ne.targetY : (ne.highFlyer ? BALL_FLOAT : ne.targetY);
             ne.mesh.position.y += (wantY - ne.mesh.position.y) * Math.min(1, (ne.descended ? 6 : 2.5) * dt);
           }
           if (ne.clampBox) {
