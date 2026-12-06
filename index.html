@@ -6398,7 +6398,31 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
     h.ctrl.add(ray);
     h.ray = ray;
     h.menuPrev = false;
+    // bolinha que mostra exatamente onde o raio toca no menu/loja (sempre visível, por cima de tudo)
+    const dot = new THREE.Mesh(new THREE.SphereGeometry(0.014, 16, 12),
+      new THREE.MeshBasicMaterial({ color: 0xffee33, depthTest: false, depthWrite: false, transparent: true }));
+    const halo = new THREE.Mesh(new THREE.RingGeometry(0.019, 0.026, 28),
+      new THREE.MeshBasicMaterial({ color: 0x000000, depthTest: false, depthWrite: false, transparent: true, side: THREE.DoubleSide }));
+    dot.add(halo);
+    dot.renderOrder = 999; halo.renderOrder = 998;
+    dot.visible = false;
+    scene.add(dot);
+    h.dot = dot;
   }
+  // raio vai até encostar no painel e a bolinha marca o ponto; sem acerto: raio inteiro, sem bolinha
+  function setRayHit(h, hit, from) {
+    if (hit) {
+      h.ray.scale.z = Math.max(0.02, hit.distance / 3);
+      h.dot.position.copy(hit.point);
+      if (from) h.dot.position.addScaledVector(_mD.copy(from).sub(hit.point).normalize(), 0.004);
+      h.dot.quaternion.copy(camera.quaternion);
+      h.dot.visible = true;
+    } else {
+      h.ray.scale.z = 1;
+      h.dot.visible = false;
+    }
+  }
+  function hideRayDots() { for (const h of fpHands) { if (h.dot) h.dot.visible = false; if (h.ray) h.ray.scale.z = 1; } }
   function refreshMenu() {
     drawMenu(menuDomCtx, menuDomHover);
     drawMenu(vrMenuCtx, menuVrHover);
@@ -6424,6 +6448,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
     if (inXR) vrMenuPlane.scale.setScalar(1);
     vrMenuPlane.visible = show;
     for (const h of fpHands) h.ray.visible = show && inXR && !!h.ctrl.userData.hand;
+    if (!show || !inXR) hideRayDots();
     if (!show) { vrMenuFrames = 0; deskClick = false; return; }
     if (!inXR) {
       vrMenuPlane.scale.setScalar(Math.min(1, camera.aspect * 2 * Math.tan(camera.fov * Math.PI / 360) * 0.92));
@@ -6459,6 +6484,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
       _mD.set(0, 0, -1).applyQuaternion(_mQ);
       _mRay.set(_mO, _mD);
       const hit = _mRay.intersectObject(vrMenuPlane, false)[0];
+      setRayHit(h, hit, _mO);
       if (hit && hit.uv) {
         const id = menuHit(hit.uv.x * MW, (1 - hit.uv.y) * MH);
         if (id) { hover = id; if (pressed && !h.menuPrev) sel = id; }
@@ -7095,7 +7121,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
     const show = open && renderer.xr.isPresenting;
     vrStorePlane.visible = show;
     if (!show) {
-      if (vrStoreWasOpen) { vrStoreWasOpen = false; vrStoreHover = null; }
+      if (vrStoreWasOpen) { vrStoreWasOpen = false; vrStoreHover = null; if (!menuActive) hideRayDots(); }
       return;
     }
     for (const h of fpHands) if (h.ray) h.ray.visible = h.ray.visible || show;
@@ -7131,6 +7157,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
       _vsD.set(0, 0, -1).applyQuaternion(_vsQ);
       _vsRay.set(_vsO, _vsD);
       const hit = _vsRay.intersectObject(vrStorePlane, false)[0];
+      setRayHit(h, hit, _vsO);
       if (hit && hit.uv) {
         const id = vrStoreHit(hit.uv.x * vrStoreCanvas.width, (1 - hit.uv.y) * vrStoreCanvas.height);
         if (id) { hover = id; if (pressed && !h.storePrev) sel = id; }
@@ -7141,6 +7168,114 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
     if (sel) vrStoreAction(sel);
   }
   drawVrStore();
+
+  // -------- TELAS CONTINUE / GAME OVER / VITÓRIA EM VR --------
+  // Os painéis HTML (#continue-overlay, #death-overlay, #win-overlay) não aparecem
+  // dentro do headset. Este painel 3D preso à câmera repete as três telas, com
+  // botões apontados pelo controle (raio + bolinha) e acionados pelo gatilho.
+  const vrEndCanvas = document.createElement('canvas');
+  vrEndCanvas.width = 1024; vrEndCanvas.height = 640;
+  const vrEndCtx = vrEndCanvas.getContext('2d');
+  const vrEndTex = crispTex(new THREE.CanvasTexture(vrEndCanvas));
+  const vrEndPlane = new THREE.Mesh(
+    new THREE.PlaneGeometry(1.5, 1.5 * 640 / 1024),
+    new THREE.MeshBasicMaterial({ map: vrEndTex, transparent: true, side: THREE.DoubleSide, depthTest: false })
+  );
+  vrEndPlane.position.set(0, 0, -1.3);
+  vrEndPlane.renderOrder = 50;
+  vrEndPlane.visible = false;
+  camera.add(vrEndPlane);
+  let vrEndMode = null, vrEndHover = null, vrEndDrawKey = '', vrEndWasOn = false;
+  function vrEndButtons(mode) {
+    if (mode === 'continue') return {
+      use:     { x: 90,  y: 440, w: 410, h: 110, label: 'Usar um continue', c: '#2ea043', ch: '#3ddc63' },
+      decline: { x: 524, y: 440, w: 410, h: 110, label: 'Não, encerrar',    c: '#6b7280', ch: '#8b93a1' }
+    };
+    if (mode === 'death') return { retry: { x: 287, y: 440, w: 450, h: 110, label: 'Tentar Novamente', c: '#e05555', ch: '#ff6a6a' } };
+    return { again: { x: 287, y: 440, w: 450, h: 110, label: 'Jogar Novamente', c: '#2ea043', ch: '#3ddc63' } };
+  }
+  function vrEndHit(mode, px, py) {
+    const B = vrEndButtons(mode);
+    for (const k in B) { const b = B[k]; if (px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h) return k; }
+    return null;
+  }
+  function drawVrEnd() {
+    const c = vrEndCtx, W = 1024, H = 640, mode = vrEndMode;
+    c.clearRect(0, 0, W, H);
+    vrRoundRect(c, 10, 8, W - 20, H - 16, 34);
+    c.fillStyle = 'rgba(8,8,16,0.94)'; c.fill();
+    const accent = mode === 'death' ? '#ff4444' : (mode === 'win' ? '#ffd400' : '#ffd75e');
+    c.lineWidth = 6; c.strokeStyle = accent; c.stroke();
+    c.textAlign = 'center'; c.textBaseline = 'alphabetic';
+    c.fillStyle = accent; c.font = 'bold 68px Verdana, sans-serif';
+    const title = mode === 'death' ? 'Você morreu!' : (mode === 'win' ? 'Você venceu!' : 'Você caiu!');
+    c.fillText(title, W / 2, 150);
+    c.fillStyle = '#ffffff'; c.font = '36px Verdana, sans-serif';
+    if (mode === 'continue') {
+      c.fillText('Continues restantes: ' + continues, W / 2, 260);
+      c.fillStyle = '#aab4cc'; c.font = '27px Verdana, sans-serif';
+      c.fillText('Gatilho (ou botão de pulo): usar continue', W / 2, 330);
+      c.fillText('Grip esquerdo: encerrar', W / 2, 372);
+    } else if (mode === 'death') {
+      c.fillText('Fim de jogo.', W / 2, 260);
+    } else {
+      c.fillText('Parabéns, você pegou a estrela!', W / 2, 260);
+    }
+    const B = vrEndButtons(mode);
+    for (const k in B) {
+      const b = B[k], hov = vrEndHover === k;
+      vrRoundRect(c, b.x, b.y, b.w, b.h, 28);
+      c.fillStyle = hov ? b.ch : b.c; c.fill();
+      c.lineWidth = 4; c.strokeStyle = hov ? '#ffffff' : 'rgba(0,0,0,0.35)'; c.stroke();
+      c.fillStyle = '#fff'; c.font = 'bold 38px Verdana, sans-serif'; c.textBaseline = 'middle';
+      c.fillText(b.label, b.x + b.w / 2, b.y + b.h / 2 + 2);
+      c.textBaseline = 'alphabetic';
+    }
+    vrEndTex.needsUpdate = true;
+  }
+  function updateVrEnd(xrIn) {
+    let mode = null;
+    if (continuePromptActive) mode = 'continue';
+    else if (deathAnim && deathAnimTimer > 2.2) mode = 'death';
+    else if (winAnim && winAnimTimer > 2.8) mode = 'win';
+    const on = !!mode && renderer.xr.isPresenting;
+    vrEndPlane.visible = on;
+    if (!on) {
+      if (vrEndWasOn) { vrEndWasOn = false; vrEndHover = null; vrEndMode = null; hideRayDots(); }
+      return;
+    }
+    if (!vrEndWasOn || mode !== vrEndMode) {
+      vrEndMode = mode; vrEndHover = null; vrEndWasOn = true; vrEndDrawKey = '';
+      for (const h of fpHands) h.endPrev = true;   // evita clique fantasma ao abrir
+    }
+    const key = mode + '|' + continues + '|' + vrEndHover;
+    if (key !== vrEndDrawKey) { vrEndDrawKey = key; drawVrEnd(); }
+    vrEndPlane.updateMatrix();
+    vrEndPlane.matrixWorld.multiplyMatrices(camera.matrixWorld, vrEndPlane.matrix);
+    let hover = null, sel = null;
+    for (const h of fpHands) {
+      const hand = h.ctrl.userData.hand;
+      if (!hand) { h.endPrev = false; h.ray.visible = false; continue; }
+      h.ray.visible = true;
+      const pressed = hand === 'right' ? !!xrIn.shootBtn : !!xrIn.triggerLeftBtn;
+      h.ctrl.updateWorldMatrix(true, false);
+      h.ctrl.getWorldPosition(_vsO);
+      h.ctrl.getWorldQuaternion(_vsQ);
+      _vsD.set(0, 0, -1).applyQuaternion(_vsQ);
+      _vsRay.set(_vsO, _vsD);
+      const hit = _vsRay.intersectObject(vrEndPlane, false)[0];
+      setRayHit(h, hit, _vsO);
+      if (hit && hit.uv) {
+        const id = vrEndHit(mode, hit.uv.x * 1024, (1 - hit.uv.y) * 640);
+        if (id) { hover = id; if (pressed && !h.endPrev) sel = id; }
+      }
+      h.endPrev = pressed;
+    }
+    if (hover !== vrEndHover) { vrEndHover = hover; vrEndDrawKey = ''; }
+    if (sel === 'use') continueUseBtnEl.click();
+    else if (sel === 'decline') continueDeclineBtnEl.click();
+    else if (sel === 'retry' || sel === 'again') window.location.reload();
+  }
 
 
   function showDialogue(text, opts) {
@@ -7866,6 +8001,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
     updateVrShop(xr, pad);
     updateStores(dt);
     updateVrStore(xr);
+    updateVrEnd(xr);
 
     // -------- diálogo: pausa o jogo e espera o jogador dispensar --------
     if (dialogueActive) {
