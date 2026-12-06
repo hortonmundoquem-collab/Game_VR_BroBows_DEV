@@ -259,6 +259,34 @@
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script>
+// ===== DESEMPENHO QUEST: materiais PBR (Standard) -> Lambert quando o visual é o mesmo =====
+// Standard custa muito mais por pixel no Quest. Só troca materiais foscos, sem metal e sem
+// flat shading (esses continuam Standard). Desligue com ?pbr=1 na URL.
+(function () {
+  if (new URLSearchParams(location.search).get('pbr') === '1') return;
+  const Std = THREE.MeshStandardMaterial;
+  const OK = ['color','map','emissive','emissiveIntensity','emissiveMap','transparent','opacity',
+              'side','depthWrite','depthTest','vertexColors','alphaTest','alphaMap','fog','name','visible'];
+  function Light(params) {
+    params = params || {};
+    const p = {};
+    for (const k of OK) if (params[k] !== undefined) p[k] = params[k];
+    const m = new THREE.MeshLambertMaterial(p);
+    m.roughness = params.roughness !== undefined ? params.roughness : 1;
+    m.metalness = 0;
+    return m;
+  }
+  function Factory(params) {
+    params = params || {};
+    const shiny = (params.metalness || 0) >= 0.3 || (params.roughness !== undefined && params.roughness < 0.5);
+    if (shiny || params.flatShading || params.normalMap || params.envMap || params.roughnessMap || params.metalnessMap) return new Std(params);
+    return Light(params);
+  }
+  Factory.prototype = Std.prototype;
+  THREE.MeshStandardMaterial = Factory;
+})();
+</script>
+<script>
 (function (root) {
   'use strict';
   const modes = {
@@ -467,7 +495,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
       [ 3.0,  2.2, 0.70, 0.70, -2.4],   // 1b degrau de VOLTA: do 1 sobe aqui e daqui pula de volta ao checkpoint
       [ 4.0,  0.7, 0.60, 0.60, -1.2],   // 1c degrau de VOLTA mais alto: entre o 1b e o checkpoint
       [-2.8,  7.2, 0.80, 0.80, -3.0],   // 2  média, pra esquerda
-      [-0.2, 10.6, 0.65, 0.65, -1.8],   // 3  pequena, pro centro
+      [-0.2, 10.6, 1.30, 1.30, -1.8, undefined, 'rock'],   // 3  (5ª da trilha, a VERDE) virou a PLATAFORMA ROCHOSA do Prego de Ferro + moeda escondida
       [ 3.4, 12.4, 1.50, 1.50, -0.6],   // 4  grandona pra direita (descanso)
       [ 0.6, 16.2, 0.55, 0.55,  1.0],   // 5  mínima: já acima do chão normal
       [-2.8, 18.0, 1.10, 1.10,  2.4],   // 6  média
@@ -475,7 +503,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
       [-1.2, 25.0, 1.00, 1.00,  4.8],   // 8  PICO da trilha
       [ 2.6, 27.8, 0.90, 0.90,  3.4],   // 9  começa a descer
       // 9b ROSA: entre as duas AZUIS (9 e 10), mais pra DIREITA
-      [ 4.6, 30.2, 0.55, 0.55,  2.2, 0xff6f91],
+      [ 4.6, 30.2, 1.20, 1.20,  2.2, 0xff6f91, 'rock-nocoin'],   // virou a 2ª PLATAFORMA ROCHOSA (mesmo buraco e inimigo, SEM moeda)
       [ 3.6, 32.4, 0.70, 0.70,  0.9],   // 10 pequena, quase no nível normal
       [ 0.4, 36.0, 1.70, 1.70,  0.0]    // 11 NÍVEL NORMAL: chão firme antes da floresta de pilares
     ],
@@ -595,6 +623,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
   const JUMP_SPEED   = 10.2;
   const KILL_BOUNCE_SPEED = JUMP_SPEED;
   const JUMP_MIN_SPEED = JUMP_SPEED * 0.45;
+  const SPRING_BOUNCE_SPEED = JUMP_SPEED * 1.55;   // pulo na mola: ~2,4x mais alto
   const STOMP_SAFE_TIME = (2 * KILL_BOUNCE_SPEED / GRAVITY) + 0.15;
   const STOMP_CHAIN_COOLDOWN = 0.35;
   const MOVE_SPEED   = 6.0;
@@ -834,28 +863,45 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
   renderer.xr.enabled = true;
 
   // ---- NITIDEZ NO QUEST 3 ----
-  const XR_SCALE = parseFloat(new URLSearchParams(location.search).get('q')) || 1.0;
+  const XR_SCALE = parseFloat(new URLSearchParams(location.search).get('q')) || 1.1;
   renderer.xr.setFramebufferScaleFactor(XR_SCALE);
-  function noFoveation() {
+  // Foveação ADAPTATIVA: começa leve (nítido) e só aumenta se o Quest estiver perdendo quadros;
+  // volta a diminuir quando estabiliza. Fixa com ?fov=0.5 (0 a 1).
+  const FOV_FIXED = parseFloat(new URLSearchParams(location.search).get('fov'));
+  let fovLevel = isNaN(FOV_FIXED) ? 0.4 : FOV_FIXED;
+  function applyFoveation() {
     try {
+      if (typeof renderer.xr.setFoveation === 'function') renderer.xr.setFoveation(fovLevel);
       const sess = renderer.xr.getSession && renderer.xr.getSession();
       const layer = sess && sess.renderState && sess.renderState.baseLayer;
-      if (layer && 'fixedFoveation' in layer) layer.fixedFoveation = 0.5;
+      if (layer && 'fixedFoveation' in layer) layer.fixedFoveation = fovLevel;
     } catch (e) {}
   }
-  renderer.xr.addEventListener('sessionstart', noFoveation);
+  let _tgtDt = 1 / 72, _emaDt = 1 / 72, _okFrames = 0, _frameN = 0;
+  function adaptQuality(rawDt) {
+    if (!isNaN(FOV_FIXED) || !renderer.xr.isPresenting) return;
+    _emaDt += (rawDt - _emaDt) * 0.08;
+    _frameN++;
+    if ((_frameN % 20) !== 0) return;
+    if (_emaDt > _tgtDt * 1.18 && fovLevel < 1) { fovLevel = Math.min(1, fovLevel + 0.2); _okFrames = 0; applyFoveation(); }
+    else if (_emaDt < _tgtDt * 1.06) { if (++_okFrames > 12 && fovLevel > 0.3) { fovLevel = Math.max(0.3, fovLevel - 0.1); _okFrames = 0; applyFoveation(); } }
+    else _okFrames = 0;
+  }
+  renderer.xr.addEventListener('sessionstart', function () { applyFoveation(); _emaDt = _tgtDt; _frameN = 0; });
   function maxFrameRate() {
     try {
       const sess = renderer.xr.getSession && renderer.xr.getSession();
       if (!sess || !sess.updateTargetFrameRate || !sess.supportedFrameRates) return;
       const rates = Array.from(sess.supportedFrameRates);
-      const want = parseFloat(new URLSearchParams(location.search).get('fps')) || (rates.includes(90) ? 90 : Math.max.apply(null, rates));
-      const pick = rates.includes(want) ? want : Math.max.apply(null, rates);
+      // 72 Hz por padrão: 90 deixava só ~11 ms por quadro e o Quest pulava quadros. Use ?fps=90 ou ?fps=120 se quiser.
+      const want = parseFloat(new URLSearchParams(location.search).get('fps')) || (rates.includes(72) ? 72 : Math.min.apply(null, rates));
+      const pick = rates.includes(want) ? want : (rates.includes(72) ? 72 : Math.min.apply(null, rates));
+      _tgtDt = 1 / pick;
       sess.updateTargetFrameRate(pick).catch(() => {});
     } catch (e) {}
   }
   renderer.xr.addEventListener('sessionstart', maxFrameRate);
-  const MAX_ANISO = renderer.capabilities.getMaxAnisotropy();
+  const MAX_ANISO = Math.min(4, renderer.capabilities.getMaxAnisotropy());   // 16x era caro demais no Quest; 4x já deixa o chão nítido
   function crispTex(t) {
     t.anisotropy = MAX_ANISO;
     t.minFilter = THREE.LinearMipmapLinearFilter;
@@ -916,6 +962,13 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
   }
   function playJumpSound()   { beep(260, 700, 0.14, 'square', 0.18); }
   function playPoundSound()  { beep(150, 40,  0.16, 'sawtooth', 0.22); }
+  // BOING de mola: tom que sobe rápido e oscila, com um "ping" metálico no fim
+  function playSpringSound() {
+    beep(180, 760, 0.12, 'sine', 0.30);
+    setTimeout(() => beep(520, 330, 0.10, 'sine', 0.22), 90);
+    setTimeout(() => beep(420, 640, 0.10, 'sine', 0.18), 170);
+    setTimeout(() => beep(1500, 900, 0.06, 'triangle', 0.08), 40);
+  }
   function playPoundLandSound() { beep(120, 30, 0.22, 'square', 0.28); }
   function playShootSound()  { beep(950, 220, 0.09, 'sawtooth', 0.15); }
   let _noiseBuf = null;
@@ -1164,6 +1217,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
     const p = character.position;
     for (const b of SOLIDS) {
       if (p.y >= b.top - 0.1) continue; // em cima da pedra/pilar: não empurra
+      if (b.minY !== undefined && p.y < b.minY) continue;
       if (p.x <= b.minX - PLAYER_R || p.x >= b.maxX + PLAYER_R ||
           p.z <= b.minZ - PLAYER_R || p.z >= b.maxZ + PLAYER_R) continue;
       const freeX = !(oldX > b.minX - PLAYER_R && oldX < b.maxX + PLAYER_R);
@@ -1622,13 +1676,9 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
       bar.rotation.y = a; bar.position.y = 0.11; cap.add(bar);
     }
     // holograma de "X" girando acima do botão (mostra o que ele faz)
-    const holo = new THREE.Group();
-    const holoMat = new THREE.MeshStandardMaterial({ color: 0x2f7bff, emissive: 0x2f7bff, emissiveIntensity: 0.9, transparent: true, opacity: 0.75 });
-    for (const a of [Math.PI / 4, -Math.PI / 4]) {
-      const bar = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.16, 0.16), holoMat);
-      bar.rotation.z = a; holo.add(bar);
-    }
-    holo.position.y = 1.35; g.add(holo);
+    const holo = makeDemoHolo('x');
+    const holoMat = { opacity: 1 };   // (sem uso: a transparência agora é de cada plataforma fantasma)
+    holo.position.y = 1.5; g.add(holo);
     LEVER.pos = { x: C.islet.x - 0.9, z: SZ(C.islet.d) + 0.9 };
     g.position.set(LEVER.pos.x, 0, LEVER.pos.z);
     scene.add(g); LEVER.mesh = g; LEVER.cap = cap; LEVER.capMat = capMat; LEVER.holo = holo; LEVER.holoMat = holoMat; LEVER.ringMat = ringMat;
@@ -1637,7 +1687,12 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
   function makeRouteButtonGeometry(kind, size, depth) {
     const shape = new THREE.Shape();
     if (kind === 'circle') {
-      shape.absarc(0, 0, size * 0.95, 0, Math.PI * 2, false);
+      // mesmo formato da plataforma móvel: OCTÓGONO (cilindro de 8 lados)
+      for (let k = 0; k < 8; k++) {
+        const a = k * Math.PI / 4, px = Math.sin(a) * size * 1.02, py = Math.cos(a) * size * 1.02;
+        if (k) shape.lineTo(px, py); else shape.moveTo(px, py);
+      }
+      shape.closePath();
     } else if (kind === 'triangle') {
       shape.moveTo(0, size); shape.lineTo(-size * 0.86, -size * 0.5); shape.lineTo(size * 0.86, -size * 0.5); shape.closePath();
     } else {
@@ -1676,6 +1731,75 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
     }
     return glyph;
   }
+  // ---- HOLOGRAMA DE DEMONSTRAÇÃO: 3 plataformas fantasmas (verde, amarela, vermelha) em cima do botão,
+  //      com o formato e o movimento das plataformas que ele vai criar. ----
+  function makeDemoHolo(kind) {
+    const DEMO_COLORS = [
+      { color: 0x39d353, emissive: 0x39d353 },
+      { color: 0xffd23f, emissive: 0xffd23f },
+      { color: 0xe02b2b, emissive: 0xe02b2b },
+    ];
+    const holo = new THREE.Group();
+    const S = 0.27, GAP = 1.45;
+    const items = [];
+    for (let i = 0; i < 3; i++) {
+      const c = DEMO_COLORS[i];
+      const mat = new THREE.MeshStandardMaterial({ color: c.color, emissive: c.emissive, emissiveIntensity: 0.8, transparent: true, opacity: 0.5, depthWrite: false });
+      let geo;
+      if (kind === 'x') {
+        const sh = new THREE.Shape();
+        X_SHAPE_PTS.forEach((p, k) => k ? sh.lineTo(p[0] * 1.1, -p[1] * 1.1) : sh.moveTo(p[0] * 1.1, -p[1] * 1.1)); sh.closePath();
+        geo = new THREE.ExtrudeGeometry(sh, { depth: 0.4, bevelEnabled: false });
+        geo.rotateX(-Math.PI / 2); geo.translate(0, -0.2, 0);
+      } else if (kind === 'circle') geo = new THREE.CylinderGeometry(1.1, 1.15, 0.42, 8);
+      else if (kind === 'triangle') geo = new THREE.CylinderGeometry(1.1, 1.15, 0.4, 3);
+      else geo = new THREE.CylinderGeometry(1.2 * 1.414 * 0.95, 1.2 * 1.414, 0.4, 4);
+      const mesh = new THREE.Mesh(geo, mat);
+      if (kind === 'square') mesh.rotation.y = Math.PI / 4;
+      const pivot = new THREE.Group();
+      pivot.position.x = (i - 1) * GAP;
+      pivot.scale.setScalar(S);
+      pivot.add(mesh); holo.add(pivot);
+      items.push({ pivot, mesh, mat, i });
+    }
+    holo.userData = { kind, items, S };
+    return holo;
+  }
+  function tickDemoHolo(holo, t) {
+    const { kind, items, S } = holo.userData;
+    const TAU = Math.PI * 2;
+    for (const it of items) {
+      const i = it.i, p = it.pivot, m = it.mat;
+      m.opacity = 0.5; p.visible = true; it.mesh.position.set(0, 0, 0);
+      if (kind === 'x') {
+        const period = [9, 6, 3][i], amp = 1.1, dir = i % 2 === 0 ? [1, -1] : [-1, -1];
+        const k = Math.sin(t * TAU / period) * amp;
+        it.mesh.position.x = dir[0] * k; it.mesh.position.z = dir[1] * k;
+      } else if (kind === 'circle') {
+        const period = [9, 6, 3][i], amp = [1.5, 1.4, 1.2][i], ph = [0, 1.0, 0.5][i];
+        const dir = [[0, 1], [0.7071, -0.7071], [1, 0]][i];
+        const k = Math.sin(t * TAU / period + ph) * amp;
+        it.mesh.position.x = dir[0] * k; it.mesh.position.z = dir[1] * k;
+      } else if (kind === 'triangle') {
+        const M = BLINK_MODELS[i], period = M.on + M.off, off = [0, 3.5, 2][i];
+        const bt = Math.min(0.6, M.on * 0.4, M.off * 0.4);
+        const ph = (((t + off) % period) + period) % period;
+        const flick = (Math.floor(t * 10) % 2) === 0;
+        if (ph < M.on - bt) m.opacity = 0.55;
+        else if (ph < M.on) { m.opacity = flick ? 0.55 : 0.08; }
+        else if (ph < period - bt) m.opacity = 0.06;
+        else { m.opacity = flick ? 0.3 : 0.06; }
+      } else {
+        // quadrada: espera, CAI e some, depois SOBE de novo (tempos de cada cor)
+        const C = CRUMBLE_MODELS[i], stand = 1.4 + C.delay, fall = 0.55, hide = C.returnDelay, rise = 0.45;
+        const cyc = stand + fall + hide + rise, ph = ((t % cyc) + cyc) % cyc;
+        if (ph < stand) { it.mesh.position.y = 0; }
+        else if (ph < stand + fall) { const k = (ph - stand) / fall; it.mesh.position.y = -k * k * 7; m.opacity = 0.5 * (1 - k); }
+        else if (ph < stand + fall + hide) { p.visible = false; }
+        else { const k = (ph - stand - fall - hide) / rise; it.mesh.position.y = -(1 - k) * 4; m.opacity = 0.5 * k; }
+      }
+    }
+  }
   function addRouteButton(kind, x, z, y) {
     const config = ROUTE_BUTTONS[kind];
     const color = { circle: 0xe02b2b, triangle: 0x39d353, square: 0xff4fa8 }[kind];
@@ -1691,9 +1815,8 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
     cap.position.y = 0.32; group.add(cap);
     const glyphMat = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xffffff, emissiveIntensity: 0.7, side: THREE.DoubleSide });
     const glyph = makeRouteGlyph(kind, glyphMat, 0.56, false); glyph.position.y = 0.44; group.add(glyph);
-    const holoMat = new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.9, transparent: true, opacity: 0.8, side: THREE.DoubleSide });
-    const holo = makeRouteGlyph(kind, holoMat, 0.78, true);
-    holo.position.y = 1.35; group.add(holo);
+    const holo = makeDemoHolo(kind);
+    holo.position.y = 1.5; group.add(holo);
     group.position.set(x, y || 0, z); scene.add(group);
     config.pos = { x, y: y || 0, z }; config.mesh = group; config.capMat = capMat; config.ringMat = ringMat; config.holo = holo;
   }
@@ -1720,6 +1843,98 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
     const q = at(31.0 + D_SHIFT); addRaised(q.x, SZ(q.d), 2.2, 2.2, 3.9, 0xffe08a);
   }
   // ---- TREINO DE PULO: plataformas fixas MAIS ALTAS (as de altura 0 estão em PLATFORMS) ----
+  // ---- PLATAFORMA ROCHOSA (5ª da trilha, antes verde): pilar de pedras desde o fundo do abismo ----
+  // Em cima fica um PREGO DE FERRO (só morre com PISADA FORTE) sobre uma TAMPA DE PEDRA que cobre um
+  // buraco entre as pedras. Quando o inimigo morre a tampa some e aparece a MOEDA ESCONDIDA no buraco.
+  const ROCK_LIDS = [];   // uma entrada por plataforma rochosa (a 1ª, com moeda, e a rosa, sem moeda)
+  function buildRockyPlatform(x, cz, hw, y, bottom, hasCoin) {
+    const mats = [
+      new THREE.MeshStandardMaterial({ color: 0x8f8c81, roughness: 0.95 }),
+      new THREE.MeshStandardMaterial({ color: 0x77746a, roughness: 0.95 }),
+      new THREE.MeshStandardMaterial({ color: 0x8a6b4a, roughness: 0.95 })
+    ];
+    const holeH = 0.55, pitDepth = 1.4, rimH = 1.9;
+    // coluna de pedras irregulares empilhadas desde lá embaixo
+    let seed = 7;
+    const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+    for (let yy = bottom; yy < y - pitDepth - 2.4; yy += 0.9) {
+      const k = (yy - bottom) / (y - bottom);
+      for (let i = 0; i < 3; i++) {
+        const r = new THREE.Mesh(new THREE.DodecahedronGeometry(1, 0), mats[(i + Math.floor(yy)) % 3 < 0 ? 0 : Math.abs(i + Math.floor(yy)) % 3]);
+        const sc = (0.75 + rnd() * 0.45) * (1.15 - k * 0.25) * hw;
+        r.scale.set(sc, sc * (0.8 + rnd() * 0.4), sc);
+        const a = rnd() * Math.PI * 2, off = rnd() * hw * 0.35;
+        r.position.set(x + Math.cos(a) * off, yy + rnd() * 0.4, cz + Math.sin(a) * off);
+        r.rotation.set(rnd() * 3, rnd() * 3, rnd() * 3);
+        scene.add(r);
+      }
+    }
+    // topo: 4 blocos de pedra em volta de um buraco no centro (colisão sólida + topo pisável)
+    const w = hw * 2, rim = hw - holeH;                 // largura da borda
+    const pieces = [
+      [x, cz - (holeH + rim / 2), w, rim],              // frente
+      [x, cz + (holeH + rim / 2), w, rim],              // trás
+      [x - (holeH + rim / 2), cz, rim, holeH * 2],      // esquerda
+      [x + (holeH + rim / 2), cz, rim, holeH * 2]       // direita
+    ];
+    pieces.forEach((pc, i) => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(pc[2], rimH, pc[3]), mats[i % 3]);
+      m.position.set(pc[0], y - rimH / 2, pc[1]);
+      scene.add(m);
+      addSolid(pc[0], pc[1], pc[2], pc[3], 0, y);
+      RAISED.push({ cx: pc[0], cz: pc[1], hw: pc[2] / 2, hd: pc[3] / 2, y });
+    });
+    // pedrinhas soltas decorando a borda
+    for (let i = 0; i < 6; i++) {
+      const a = i / 6 * Math.PI * 2 + 0.4, rr = hw * 0.82;
+      const b = new THREE.Mesh(new THREE.DodecahedronGeometry(0.17 + (i % 3) * 0.04, 0), mats[i % 3]);
+      b.position.set(x + Math.cos(a) * rr, y + 0.06, cz + Math.sin(a) * rr);
+      b.rotation.set(i, i * 2, 0); scene.add(b);
+    }
+    // fundo escuro do buraco, que segura quem cair lá dentro (jogador pode pular para fora)
+    const pit = new THREE.Mesh(new THREE.BoxGeometry(holeH * 2, 0.1, holeH * 2), new THREE.MeshStandardMaterial({ color: 0x2b2a30, roughness: 1 }));
+    pit.position.set(x, y - pitDepth - 0.05, cz); scene.add(pit);
+    RAISED.push({ cx: x, cz, hw: holeH, hd: holeH, y: y - pitDepth });
+    // TAMPA de pedra por cima do buraco (some quando o inimigo morre)
+    const lid = new THREE.Mesh(new THREE.BoxGeometry(holeH * 2, 0.3, holeH * 2), new THREE.MeshStandardMaterial({ color: 0xb2ad9e, roughness: 0.9 }));
+    lid.position.set(x, y - 0.15, cz); scene.add(lid);
+    const lidRaised = { cx: x, cz, hw: holeH, hd: holeH, y };
+    RAISED.push(lidRaised);
+    ROCK_LIDS.push({ x, z: cz, y, mesh: lid, raised: lidRaised, pitDepth, hasCoin: !!hasCoin, enemy: null, coin: null, open: false });
+  }
+  function updateSprings(dt) {
+    for (const ne of normalEnemies) {
+      if (!ne.spring) continue;
+      if (ne.springT > 0) {
+        ne.springT = Math.max(0, ne.springT - dt);
+        const k = 1 - ne.springT / 0.4;                       // 0 -> 1
+        ne.spring.scale.y = 1 - 0.55 * Math.sin(Math.PI * Math.min(1, k * 2.2)) + 0.25 * Math.sin(Math.PI * k) * (k > 0.45 ? 1 : 0);
+        ne.spring.scale.x = ne.spring.scale.z = 1 + (1 - ne.spring.scale.y) * 0.4;
+      } else if (ne.spring.scale.y !== 1) {
+        ne.spring.scale.set(1, 1, 1);
+      }
+    }
+  }
+  function updateRockLid() {
+    for (const L of ROCK_LIDS) {
+      if (L.hinge) L.hinge.rotation.y += (L.hingeTarget - L.hinge.rotation.y) * 0.12;   // porta gira devagar
+      if (!L.enemy) continue;
+      const open = !L.enemy.alive;
+      if (open === L.open) continue;
+      L.open = open;
+      L.mesh.visible = !open;
+      if (L.hinge) L.hingeTarget = open ? -Math.PI : -Math.PI / 2;   // aberta: gira para fora da parede
+      if (L.doorSolid) {
+        const j = SOLIDS.indexOf(L.doorSolid);
+        if (open) { if (j >= 0) SOLIDS.splice(j, 1); }
+        else if (j < 0) SOLIDS.push(L.doorSolid);
+      }
+      if (L.coin) L.coin.mesh.visible = open;
+      const i = RAISED.indexOf(L.raised);
+      if (open) { if (i >= 0) RAISED.splice(i, 1); }
+      else if (i < 0) RAISED.push(L.raised);
+    }
+  }
   // ---- TRILHA DO ABISMO: plataformas abaixo (y<0) e acima (y>0) do nível normal, com coluna descendo até o abismo ----
   {
     const TRAIL_BOTTOM = -9;
@@ -1727,7 +1942,12 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
     let ci = 0;
     for (const q of STAGE.trail) {
       if (q[4] === 0) continue;
-      const [x, d, hw, hd, y, colOwn] = q, cz = SZ(d);
+      const [x, d, hw, hd, y, colOwn, kind] = q, cz = SZ(d);
+      if (kind === 'rock' || kind === 'rock-nocoin') {
+        if (colOwn === undefined) ci++;   // mantém as cores das outras plataformas da trilha
+        buildRockyPlatform(x, cz, hw, y, TRAIL_BOTTOM, kind === 'rock');
+        continue;
+      }
       // cor própria (6º item) não consome slot da paleta: as outras plataformas continuam com a mesma cor
       const slabCol = (colOwn !== undefined) ? colOwn : palette[ci++ % palette.length];
       const slab = new THREE.Mesh(new THREE.BoxGeometry(hw * 2, 0.5, hd * 2),
@@ -1740,6 +1960,17 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
     }
   }
   // ---- CIDADELA DOS ROBÔS: coberturas, ponte que cai, ilhas móveis e passarelas elevadas ----
+  // ---- PILAR SECRETO DO SETOR 1 (Pátio da Vigia): pilar de parede com um BURACO no meio, tampado, e um robô em cima ----
+  // A moeda fica no fundo do buraco (nunca se vê de nenhum ângulo). Mate o robô (revólver): a tampa some, a moeda aparece
+  // e é só pular em cima do pilar e cair dentro do buraco para pegá-la.
+  const ROBOT_HUT = { x: 4.2, d: 19.6, W: 3.0, D: 2.4, t: 0.35, h: 1.5, door: 0.95, thw: 0.9, thole: 0.65, robot: null, coin: null, lid: null };
+  // Mais 3 castelinhos IGUAIS (sem moeda): se o robô morre, a porta também abre.
+  const ROBOT_CASTLES = [ROBOT_HUT,
+    { ...ROBOT_HUT, x: 4.8,  d: 56.8,  plat: 3, lid: null, robot: null, coin: null },   // Setor 3 (Labirinto), lado direito
+    { ...ROBOT_HUT, x: -3.2, d: 70.0,  plat: 3, lid: null, robot: null, coin: null },   // Setor 3 (Labirinto), fundo esquerdo
+    { ...ROBOT_HUT, x: -2.2, d: 100.5, plat: 6, lid: null, robot: null, coin: null }    // Setor 5 (Fortaleza final)
+  ];
+  ROBOT_HUT.plat = 0;
   (function buildRobotStageGeometry() {
     const wallMat = new THREE.MeshStandardMaterial({ color: 0x4b5668, roughness: 0.75, metalness: 0.25 });
     const trimMat = new THREE.MeshStandardMaterial({ color: 0xd98a3b, emissive: 0x5a2e08, emissiveIntensity: 0.35, roughness: 0.5 });
@@ -1761,6 +1992,72 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
     addBunker(-1.6, 18.5, 2.6, 1.8, 0.7);
     addRaisedSolid(4.0, RSZ(11.0), 1.1, 1.1, 1.5, 0x5c8ab8);
     addRaisedSolid(4.0, RSZ(15.0), 1.1, 1.1, 2.7, 0x4b74a0);
+    // CASTELINHO SECRETO (base larga com porta + torre estreita em cima onde fica o robô).
+    // A porta (virada para a ESQUERDA) fica FECHADA enquanto o robô vive; quando ele morre ela GIRA e fica aberta e o herói entra, pega a moeda e sai.
+    for (const H of ROBOT_CASTLES) {
+      const cz = RSZ(H.d), W = H.W, Dp = H.D, t = H.t, BH = H.h, doorW = H.door;
+      const roofT = 0.14, y0 = BH + roofT;                 // topo do telhado = chão da torre
+      const box = (w, h, d, x, y, z, mat) => { const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat || wallMat); m.position.set(x, y, z); scene.add(m); return m; };
+      const segW = (Dp - doorW) / 2;
+      const walls = [
+        [H.x, cz + Dp / 2 - t / 2, W, t],                                // fundo
+        [H.x, cz - Dp / 2 + t / 2, W, t],                                // frente
+        [H.x + W / 2 - t / 2, cz, t, Dp],                                // direita
+        [H.x - W / 2 + t / 2, cz - doorW / 2 - segW / 2, t, segW],       // esquerda, antes da PORTA
+        [H.x - W / 2 + t / 2, cz + doorW / 2 + segW / 2, t, segW]        // esquerda, depois da PORTA
+      ];
+      for (const w of walls) { box(w[2], BH, w[3], w[0], BH / 2 - 0.02, w[1]); addSolid(w[0], w[1], w[2], w[3], 0, BH); }
+      // telhado pisável COM UMA ABERTURA no meio (onde fica a torre do robô): de cima se vê o interior do castelo
+      const th = H.thole, RW = W + 0.1, RD = Dp + 0.1;
+      const rp = [
+        [H.x, cz - (th + (RD / 2 - th) / 2), RW, RD / 2 - th],           // frente
+        [H.x, cz + (th + (RD / 2 - th) / 2), RW, RD / 2 - th],           // fundo
+        [H.x - (th + (RW / 2 - th) / 2), cz, RW / 2 - th, th * 2],       // esquerda
+        [H.x + (th + (RW / 2 - th) / 2), cz, RW / 2 - th, th * 2]        // direita
+      ];
+      for (const r of rp) { box(r[2], roofT, r[3], r[0], BH + roofT / 2, r[1]); RAISED.push({ cx: r[0], cz: r[1], hw: r[2] / 2, hd: r[3] / 2, y: y0 }); }
+      // chão claro da sala (nada de fundo escuro)
+      const floorM = box(W - 2 * t, 0.04, Dp - 2 * t, H.x, 0.02, cz, new THREE.MeshStandardMaterial({ color: 0xc9ced4, roughness: 0.9 }));
+      // pedestal de pedra dentro da sala: o robô fica em cima dele, à altura da abertura
+      box(0.5, y0, 0.4, H.x, y0 / 2, cz);
+      addSolid(H.x, cz, 0.5, 0.4, 0, y0);
+      // PORTA de madeira com arco (sólida até o robô morrer)
+      const door = new THREE.Group();
+      const woodMat = new THREE.MeshStandardMaterial({ color: 0x8a5a2b, roughness: 0.85 });
+      const dh = BH - 0.35;
+      const dp = new THREE.Mesh(new THREE.BoxGeometry(doorW, dh, 0.12), woodMat); dp.position.y = dh / 2;
+      const arch = new THREE.Mesh(new THREE.CylinderGeometry(doorW / 2, doorW / 2, 0.12, 16, 1, false, -Math.PI / 2, Math.PI), woodMat);
+      arch.position.y = dh;
+      arch.rotation.set(-Math.PI / 2, 0, 0);
+      const knob = new THREE.Mesh(new THREE.SphereGeometry(0.05, 8, 8), new THREE.MeshStandardMaterial({ color: 0x2a2a2a, metalness: 0.6 })); knob.position.set(0.28, dh * 0.45, 0.08);
+      door.add(dp, arch, knob);
+      door.position.x = doorW / 2;                                       // dobradiça na borda da frente
+      const hinge = new THREE.Group(); hinge.add(door);
+      const doorX = H.x - W / 2 + t / 2;
+      hinge.position.set(doorX, 0, cz - doorW / 2);
+      hinge.rotation.y = -Math.PI / 2;                                   // fechada: de frente para a esquerda
+      scene.add(hinge);
+      const doorSolid = addSolid(doorX, cz, t, doorW, 0, BH);
+      // TORRE estreita em cima do telhado, com o robô dentro (só ombro para cima) e ameias
+      const thw = H.thw, thole = H.thole, trim = thw - thole, TH = 0.9, ty = y0;
+      const tp = [
+        [H.x, cz - (thole + trim / 2), thw * 2, trim],
+        [H.x, cz + (thole + trim / 2), thw * 2, trim],
+        [H.x - (thole + trim / 2), cz, trim, thole * 2],
+        [H.x + (thole + trim / 2), cz, trim, thole * 2]
+      ];
+      for (const w of tp) {
+        box(w[2], TH, w[3], w[0], ty + TH / 2, w[1]);
+        addSolid(w[0], w[1], w[2], w[3], 0, ty + TH).minY = ty - 0.3;   // só vale em cima do telhado (por baixo, na sala, não atrapalha)
+        RAISED.push({ cx: w[0], cz: w[1], hw: w[2] / 2, hd: w[3] / 2, y: ty + TH });
+      }
+      for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+        box(0.26, 0.24, 0.26, H.x + sx * (thw - 0.13), ty + TH + 0.12, cz + sz * (thw - 0.13));
+      }
+      H.y0 = y0;
+      H.lid = { x: H.x, z: cz, y: y0, mesh: { visible: true }, raised: { cx: H.x, cz, hw: 0, hd: 0, y: -99 }, pitDepth: 0, hasCoin: false, custom: true, enemy: null, coin: null, open: false, doorSolid, hinge, hingeTarget: -Math.PI / 2 };
+      ROCK_LIDS.push(H.lid);
+    }
 
     // Setor 2: ponte central de 5 quadradas coloridas que caem sob fogo cruzado
     [
@@ -1818,6 +2115,9 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
     // Colisão sólida da muralha + topo caminhável após derrotar os robôs
     addSolid(0, s5WallZ, s5WallW, s5WallD, 0, s5WallH);
     RAISED.push({ cx: 0, cz: s5WallZ, hw: s5WallW / 2, hd: s5WallD / 2 + 0.08, y: s5WallH });
+    // DEGRAU atrás da muralha (lado das plataformas circulares): quem quiser VOLTAR sobe nele (1,7) e depois
+    // na muralha (3,35) sem precisar de pulo duplo. Fica entre a muralha e as pedras que levam à T3.
+    addRaised(0, s5WallZ - 0.6 - 0.2 - 0.75, 2.0, 0.75, 1.7, 0x5c6b7d);
     // Torres laterais nas duas extremidades da muralha (impedem contornar pelos lados)
     for (const sideX of [-6.15, 6.15]) {
       const towerH = 5.8;
@@ -1878,13 +2178,12 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
         try { showHint('PLAC! As plataformas em X apareceram. Alcance a ilha e pise no botão círculo.', 3500); } catch (e) {}
         LEVER.capMat.emissiveIntensity = 1.2; LEVER.ringMat.emissiveIntensity = 1.5;
       }
-      LEVER.holo.rotation.y += dt * 1.5;
-      LEVER.holo.position.y = 1.35 + Math.sin(t * 2.5) * 0.12;
-      LEVER.holoMat.opacity = 0.55 + 0.25 * Math.sin(t * 4);
+      tickDemoHolo(LEVER.holo, t);
+      LEVER.holo.position.y = 1.5 + Math.sin(t * 2.5) * 0.08;
     } else {
       LEVER.t += dt;
       LEVER.cap.position.y += (0.24 - LEVER.cap.position.y) * Math.min(1, dt * 12); // botão afunda
-      LEVER.holo.rotation.y += dt * 8;
+      tickDemoHolo(LEVER.holo, t);
       LEVER.holo.scale.setScalar(Math.max(0, 1 - LEVER.t * 1.5));
       LEVER.stones.forEach((b, i) => { if (LEVER.t > 0.4 + i * 0.3) b.shown = true; });
     }
@@ -1909,8 +2208,8 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
           try { playCoinSound(); } catch (e) {}
           try { showHint(messages[key], 3800); } catch (e) {}
         } else {
-          button.holo.rotation.y += dt * 1.2;
-          button.holo.position.y = 1.35 + Math.sin(t * 2.4) * 0.10;
+          tickDemoHolo(button.holo, t);
+          button.holo.position.y = 1.5 + Math.sin(t * 2.4) * 0.08;
         }
       }
     }
@@ -2627,6 +2926,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
     const g = new THREE.Group();
     const cloudEnemy = !!opts.cloudEnemy;
     const eggScout = !!opts.eggScout;
+    let springGroup = null;
     const body = new THREE.Mesh(
       cloudEnemy ? new THREE.SphereGeometry(0.72, 14, 10) :
         (eggScout ? new THREE.SphereGeometry(0.42, 14, 10) : (opts.cube ? cubeBodyGeo() : ballBodyGeo())),
@@ -2716,18 +3016,22 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
         const rv = new THREE.Mesh(new THREE.SphereGeometry(0.05, 6, 5), nailMat);
         rv.position.set(Math.cos(a) * 0.68, 0.17, Math.sin(a) * 0.68); g.add(rv);
       }
-      // prego gigante: haste curta + cabeça larga com cruz e anel laranja (alvo)
-      const nailShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.26, 8), nailMat);
-      nailShaft.position.y = 0.78;
-      const nailHead = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.28, 0.11, 14), nailMat);
-      nailHead.position.y = 0.93;
-      const targetRing = new THREE.Mesh(new THREE.TorusGeometry(0.30, 0.025, 6, 24), glowMat);
-      targetRing.rotation.x = Math.PI / 2; targetRing.position.y = 0.99;
-      g.add(nailShaft, nailHead, targetRing);
-      for (const r of [0, Math.PI / 2]) {
-        const groove = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.02, 0.05), ironMat);
-        groove.position.y = 0.99; groove.rotation.y = r; g.add(groove);
+      // MOLA na cabeça: espiral de aço + prato no topo (pula em cima = pulo mais alto; pisão forte mata)
+      const springG = new THREE.Group();
+      springG.position.y = 0.62;
+      for (let i = 0; i < 5; i++) {
+        const coil = new THREE.Mesh(new THREE.TorusGeometry(0.2, 0.04, 6, 16), nailMat);
+        coil.rotation.x = Math.PI / 2 + (i % 2 ? 0.28 : -0.28);
+        coil.position.y = 0.06 + i * 0.075;
+        springG.add(coil);
       }
+      const plate = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.3, 0.09, 14), nailMat);
+      plate.position.y = 0.46;
+      const targetRing = new THREE.Mesh(new THREE.TorusGeometry(0.30, 0.025, 6, 24), glowMat);
+      targetRing.rotation.x = Math.PI / 2; targetRing.position.y = 0.51;
+      springG.add(plate, targetRing);
+      g.add(springG);
+      springGroup = springG;
       // olhos de fenda amarelos, com sobrancelha de bravo (o modelo olha para -Z)
       for (const sx of [-1, 1]) {
         const eye = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.07, 0.04), eyeGlowMat);
@@ -2750,7 +3054,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
       g.add(wingL, wingR);
     }
 
-    g.position.set(x, opts.flying ? (opts.flyHeight || 2.0) : (opts.groundY || 0) + BALL_FLOAT, z);
+    g.position.set(x, opts.flying ? (opts.flyHeight || 2.0) : (opts.groundY || 0) + (opts.noFloat ? 0 : BALL_FLOAT), z);
     scene.add(g);
     normalEnemies.push({
       mesh: g, alive: true, hp: 1, baseX: (opts.bounceCenter !== undefined ? opts.bounceCenter : x), startX: x, baseZ: z,
@@ -2759,6 +3063,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
       speed: opts.speed !== undefined ? opts.speed : 1.0 + Math.random() * 0.5,
       patrolSpeed: opts.patrolSpeed !== undefined ? opts.patrolSpeed : 1.0,
       stompOnly: !!opts.stompOnly,
+      spring: springGroup, springT: 0,
       gateGuard: !!opts.gateGuard,
       approach: !!opts.approach,
       platformIdx: opts.platformIdx,
@@ -2768,11 +3073,13 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
       cloudEnemy,
       eggScout,
       groundY: opts.groundY || 0,
-      floatY: opts.flying ? 0 : BALL_FLOAT,
+      floatY: (opts.flying || opts.noFloat) ? 0 : BALL_FLOAT,
       enemyTopOffset: opts.enemyTopOffset || 0.9,
       dropCoin: !!opts.dropCoin,
       dropCoinCount: opts.dropCoinCount || 1,
       dropCoinId: opts.dropCoinId || null,
+      dropCoinYOffset: opts.dropCoinYOffset || 0,
+      dropCoinMaxY: opts.dropCoinMaxY,
       coinDropped: false,
       eggMode: 'look',
       eggStateTimer: eggScout ? 0.35 + Math.random() * 0.35 : 0,
@@ -2834,13 +3141,13 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
   // ---- T1: 5 grupos de inimigos, cada etapa mais longe rumo ao horizonte ----
   // A) BATE-BATE: 6 inimigos em 3 duplas. Eles batem um no outro e VOLTAM,
   //    sem atravessar: a brecha aparece nas beiradas quando eles se separam.
-  spawnNormalEnemy(-2.2, 327.0 + Z_SHIFT, { pattern: 'bounce', dir:  1, bounceCenter: 0, amp: 2.6, speed: 2.4 });
-  spawnNormalEnemy( 2.2, 327.0 + Z_SHIFT, { pattern: 'bounce', dir: -1, bounceCenter: 0, amp: 2.6, speed: 2.4 });
+  spawnNormalEnemy(-2.2, 327.0 + Z_SHIFT, { noFloat: true, pattern: 'bounce', dir:  1, bounceCenter: 0, amp: 2.6, speed: 2.4 });
+  spawnNormalEnemy( 2.2, 327.0 + Z_SHIFT, { noFloat: true, pattern: 'bounce', dir: -1, bounceCenter: 0, amp: 2.6, speed: 2.4 });
   // dupla extra ENTRE as outras duas, também se chocando
-  spawnNormalEnemy(-1.35, 325.1 + Z_SHIFT, { pattern: 'bounce', dir:  1, bounceCenter: 0, amp: 1.35, speed: 2.2 });
-  spawnNormalEnemy( 1.35, 325.1 + Z_SHIFT, { pattern: 'bounce', dir: -1, bounceCenter: 0, amp: 1.35, speed: 2.2 });
-  spawnNormalEnemy( 2.2, 323.2 + Z_SHIFT, { pattern: 'bounce', dir: -1, bounceCenter: 0, amp: 2.6, speed: 2.0 });
-  spawnNormalEnemy(-2.2, 323.2 + Z_SHIFT, { pattern: 'bounce', dir:  1, bounceCenter: 0, amp: 2.6, speed: 2.0 });
+  spawnNormalEnemy(-1.35, 325.1 + Z_SHIFT, { noFloat: true, pattern: 'bounce', dir:  1, bounceCenter: 0, amp: 1.35, speed: 2.2 });
+  spawnNormalEnemy( 1.35, 325.1 + Z_SHIFT, { noFloat: true, pattern: 'bounce', dir: -1, bounceCenter: 0, amp: 1.35, speed: 2.2 });
+  spawnNormalEnemy( 2.2, 323.2 + Z_SHIFT, { noFloat: true, pattern: 'bounce', dir: -1, bounceCenter: 0, amp: 2.6, speed: 2.0 });
+  spawnNormalEnemy(-2.2, 323.2 + Z_SHIFT, { noFloat: true, pattern: 'bounce', dir:  1, bounceCenter: 0, amp: 2.6, speed: 2.0 });
   // B) COBRA: 5 inimigos em onda (mesma distância do 1º ao último de antes: 4,5),
   //    serpenteando de beirada a beirada da plataforma (largura 6).
   for (let i = 0; i < 5; i++) {
@@ -2926,6 +3233,14 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
       eggScout: true, groundY: 0, range: 0.85, speed: 4.2,
       dropCoin: false, dropCoinId: 'jumpStompEggSquarePlatform'
     });
+  }
+  // PLATAFORMAS ROCHOSAS (trilha do abismo): Prego de Ferro sobre a tampa de cada buraco.
+  for (const L of ROCK_LIDS) {
+    if (L.custom) continue;
+    spawnNormalEnemy(L.x, L.z, {
+      stompOnly: true, groundY: L.y, range: 0.12, patrolSpeed: 0.6, dropCoin: false
+    });
+    L.enemy = normalEnemies[normalEnemies.length - 1];
   }
   // ESCADA DO CÉU: Atrapalhador de Sombra, nuvem voadora que esconde a sombra do herói.
   { const D = ARMS[3], tq = 31.0 + D_SHIFT;
@@ -3577,7 +3892,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
       fireTimer: initTimer, initialFireTimer: initTimer,
       fireInterval: opts.fireInterval || (4.0 + Math.random() * 2),
       platformIdx: platformIdx, speed: opts.stationary ? 0 : (1.3 + Math.random() * 0.4),
-      stationary: !!opts.stationary, wallGuard: !!opts.wallGuard
+      stationary: !!opts.stationary, wallGuard: !!opts.wallGuard, steer: !!opts.steer, steerT: 0, steerOff: 0, steerSide: 1
     });
   }
   spawnShooterEnemy(0, 137, 1);
@@ -3585,8 +3900,21 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
   spawnShooterEnemy(-6, 103, 5); spawnShooterEnemy(6, 101, 5);
   spawnShooterEnemy(0, 98, 5);
   // Cidadela dos Robôs: robôs com cabeça de espinhos (só morrem com tiros) distribuídos nos 5 setores
-  spawnShooterEnemy(-2.5, RSZ(14.0),  ROBOT_PLAT_BASE + 0); // Setor 1
-  spawnShooterEnemy( 2.0, RSZ(19.0),  ROBOT_PLAT_BASE + 0); // Setor 1
+  spawnShooterEnemy(-2.5, RSZ(14.0),  ROBOT_PLAT_BASE + 0, { steer: true }); // Setor 1
+  spawnShooterEnemy( 2.0, RSZ(19.0),  ROBOT_PLAT_BASE + 0, { steer: true }); // Setor 1
+  // Guarda do CASTELINHO SECRETO do Setor 1: parado DENTRO da torre de cima (só do ombro para cima aparece), braço estendido atirando.
+  for (const C of ROBOT_CASTLES) {
+    spawnShooterEnemy(C.x, RSZ(C.d), ROBOT_PLAT_BASE + C.plat, {
+      y: C.y0, stationary: true, fireInterval: 4.2, fireTimer: 1.1
+    });
+    C.robot = shooterEnemies[shooterEnemies.length - 1];
+    C.lid.enemy = C.robot;
+    // pose: braço da arma esticado para a frente na altura do ombro (últimos filhos: armL, armR, gunBody, gunTip, legL, legR)
+    const ch = C.robot.mesh.children, n = ch.length;
+    ch[n - 5].rotation.set(-Math.PI / 2, 0, 0); ch[n - 5].position.set(0.42, 0.98, -0.3);
+    ch[n - 4].position.set(0.42, 0.98, -0.6);
+    ch[n - 3].position.set(0.42, 0.98, -0.92);
+  }
   spawnShooterEnemy(-7.6, RSZ(30.4),  ROBOT_PLAT_BASE + 1); // Setor 2: Torre Esquerda
   spawnShooterEnemy( 7.6, RSZ(35.6),  ROBOT_PLAT_BASE + 2); // Setor 2: Torre Direita
   spawnShooterEnemy(-4.5, RSZ(58.0),  ROBOT_PLAT_BASE + 3); // Setor 3: Labirinto
@@ -4146,7 +4474,24 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
       [ 1.0, RSZ(108.5), 2.2 + 0.78],
     ];
     coins.forEach((c, idx) => spawnCoin(c[0], c[1], 1, c[2], 0.6, 'robotStageCoin_' + idx));
+    // MOEDA ESCONDIDA dentro da torre: já está lá desde o início, escondida pela parede estreita e pelo corpo do robô (difícil de ver); mate o robô e pule a parede para pegar.
+    {
+      const Hc = ROBOT_HUT;
+      spawnCoin(Hc.x - 0.48, RSZ(Hc.d), 1, 0.55, 0.4, 'robotHutCoin');
+      Hc.coin = coinPickups[coinPickups.length - 1];
+    }
   })();
+  // MOEDA ESCONDIDA do buraco da 1ª plataforma rochosa (a rosa NÃO tem moeda): já está no fundo do buraco;
+  // fica invisível sob a tampa e só aparece quando o inimigo morre. Só pega quem CAI dentro (maxY).
+  for (const L of ROCK_LIDS) {
+    if (!L.hasCoin) continue;
+    const floorY = L.y - L.pitDepth;
+    spawnCoin(L.x, L.z, 1, floorY + 0.78, 0.5, 'rockHoleHiddenCoin');
+    const hc = coinPickups[coinPickups.length - 1];
+    hc.maxY = floorY + 0.6;
+    hc.mesh.visible = false;
+    L.coin = hc;
+  }
   // Trecho 4 (já na T3, após o robô clássico → preserva economia para Trava de Mira até Dash): 7 moedas de 3 = 21.
   spawnCoinRow([
     [-1.8, 222.5, 3], [1.8, 220.0, 3], [-1.8, 217.5, 3], [1.8, 215.0, 3],
@@ -5513,9 +5858,16 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
   let lastGroundPos = new THREE.Vector3(checkpointPos.x, 0, checkpointPos.z);
 
   // -------- CHECKPOINT (em memória + localStorage p/ "Carregar Jogo") --------
+  // Guarda quem estava vivo no checkpoint: no CONTINUE, todo inimigo morto depois dele volta (null = início do jogo: todos vivos).
+  let cpEnemySnap = null;
+  function snapshotEnemies() {
+    cpEnemySnap = new Map();
+    for (const list of [normalEnemies, shooterEnemies, fastEnemies, guardians]) for (const e of list) cpEnemySnap.set(e, !!e.alive);
+  }
   function saveCheckpoint(x, z) {
     checkpointPos.set(x, 0, z);
     checkpointCoinIds = new Set(collectedCoinIds);
+    snapshotEnemies();
     saveGame();
   }
 
@@ -5532,7 +5884,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
     for (const enemy of normalEnemies) {
       for (const id of enemyDropCoinIds(enemy)) {
         if (!saved.has(id) || coinCatalog.has(id)) continue;
-        const baseY = (enemy.groundY || 0) + 0.78;
+        const baseY = (enemy.groundY || 0) + 0.78 + (enemy.dropCoinYOffset || 0);
         spawnCoin(
           enemy.startX !== undefined ? enemy.startX : enemy.baseX,
           enemy.baseZ, 1, baseY, 0.48, id, 0.5, baseY + 0.77
@@ -5671,20 +6023,16 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
     hearts = MAX_HEARTS;
     hurtAnim = false; hurtSit = 0;
     invulnTimer = HURT_BLINK_TIME;
-    if (!checkpoints.some((c) => c.activated)) respawnAllEnemies();
+    // perdeu 1 vida: inimigos já mortos CONTINUAM mortos (só o continue os traz de volta)
     character.position.copy(checkpointPos);
     camPivot.position.set(checkpointPos.x, 0, checkpointPos.z);
-    // câmera: mantém altura / 1ª pessoa, mas volta a olhar para o fim da fase
-    camYawTarget = 0;
-    camPivot.rotation.y = 0;
-    facingAngle = 0;
-    character.rotation.y = 0;
+    // câmera: ao morrer, MANTÉM exatamente a posição (giro) e a altura/zoom que estavam; o herói também continua virado para o mesmo lado
     updateHeartsUI();
     fadeEl.style.opacity = '1';
     setTimeout(() => { fadeEl.style.opacity = '0'; }, 220);
   }
 
-  function respawnAllEnemies() {
+  function respawnAllEnemies(filter) {
     const revive = (e) => {
       e.mesh.visible = true;
       if (e.mesh.userData._origScale) e.mesh.scale.copy(e.mesh.userData._origScale);
@@ -5695,14 +6043,17 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
     };
     for (const ne of normalEnemies) {
       if (ne.t3Phase !== undefined) continue;
+      if (filter && !filter(ne)) continue;
+      if (filter && restoreEnemyForCoinRollback(ne)) continue;   // inimigo que solta moeda: tira a moeda do chão junto
       ne.alive = true;
       ne.hp = 1;
-      ne.mesh.position.set(ne.startX !== undefined ? ne.startX : ne.baseX, ne.flying ? ne.flyHeight : 0, ne.baseZ);
+      ne.mesh.position.set(ne.startX !== undefined ? ne.startX : ne.baseX, ne.flying ? ne.flyHeight : (ne.groundY || 0) + (ne.floatY || 0), ne.baseZ);
       if (ne.pattern === 'bounce') ne.dir = ne.startDir || 1;
       ne.cState = 'idle'; ne.cT = 0; ne.cCool = 0;
       revive(ne);
     }
     for (const se of shooterEnemies) {
+      if (filter && !filter(se)) continue;
       se.alive = true;
       se.hp = 3;
       se.fireTimer = se.initialFireTimer || 0;
@@ -5710,6 +6061,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
       revive(se);
     }
     for (const fe of fastEnemies) {
+      if (filter && !filter(fe)) continue;
       fe.alive = true;
       fe.hp = fe.needCrouch ? 1 : 2;
       fe.changeTimer = 0;
@@ -5717,6 +6069,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
       revive(fe);
     }
     for (const gd of guardians) {
+      if (filter && !filter(gd)) continue;
       gd.alive = true;
       gd.hp = GUARDIAN_HP;
       gd.activated = false;
@@ -5727,6 +6080,13 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
       gd.jumpTarget = null;
       gd.mesh.position.set(gd.baseX, 0, gd.baseZ);
       revive(gd);
+    }
+    if (filter) {   // só os inimigos: tiros no ar somem e o resto da fase fica como está
+      for (const p of playerProjectiles) scene.remove(p.mesh);
+      playerProjectiles.length = 0;
+      for (const p of enemyProjectiles) scene.remove(p.mesh);
+      enemyProjectiles.length = 0;
+      return;
     }
     mathGuardian.position.set(38, -5, 118);
     mathGuardianRising = false;
@@ -5741,6 +6101,11 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
     enemyProjectiles.length = 0;
     for (const gp of gunPickups) scene.remove(gp.mesh);
     gunPickups.length = 0;
+  }
+
+  // CONTINUE: todo inimigo que estava vivo no checkpoint e morreu depois dele volta a viver.
+  function reviveEnemiesSinceCheckpoint() {
+    respawnAllEnemies((e) => !e.alive && (!cpEnemySnap || cpEnemySnap.get(e) !== false));
   }
 
   // -------- ANIMAÇÃO DE MORTE / VITÓRIA --------
@@ -5783,6 +6148,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
     continuePromptActive = false;
     continueOverlayEl.style.display = 'none';
     loseCoinsSinceCheckpoint();
+    reviveEnemiesSinceCheckpoint();
     respawnAtCheckpoint();
     saveGame();
     updateHeartsUI();
@@ -5890,12 +6256,13 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
     }
     if (menuScreen === 'dev') {
       return [
-        { id: 'dev:jump', label: 'Upgrade Pulo', x: 152, y: 210, w: 720, h: 76, selected: false },
-        { id: 'dev:pillars', label: 'Após o Portão dos Inimigos Pisada Forte', x: 152, y: 302, w: 720, h: 76, selected: false },
-        { id: 'dev:aim', label: 'Batalha · Trava de Mira', x: 152, y: 394, w: 720, h: 76, selected: false },
-        { id: 'dev:after-blue', label: 'Após o Portão · Plataforma Azul', x: 152, y: 486, w: 720, h: 76, selected: false },
-        { id: 'dev:camera', label: 'Câmera Livre', x: 152, y: 578, w: 720, h: 76, selected: false },
-        { id: 'back', label: 'Voltar', x: 312, y: 675, w: 400, h: 60, selected: false },
+        { id: 'dev:jump', label: 'Após Upgrade pulo + 1 Moeda casinha antes do início', x: 152, y: 205, w: 720, h: 64, selected: false },
+        { id: 'dev:pillars', label: 'Após pisada forte + 1 Moeda casinha + 1 moeda em baixo da mola', x: 152, y: 277, w: 720, h: 64, selected: false },
+        { id: 'dev:robot-wall', label: 'Após parede de robôs + 1 moeda casinha + 1 moeda em baixo da mola + 1 moeda castelinho', x: 152, y: 349, w: 720, h: 64, selected: false },
+        { id: 'dev:aim', label: 'Batalha · Trava de Mira', x: 152, y: 421, w: 720, h: 64, selected: false },
+        { id: 'dev:after-blue', label: 'Após o Portão · Plataforma Azul', x: 152, y: 493, w: 720, h: 64, selected: false },
+        { id: 'dev:camera', label: 'Câmera Livre', x: 152, y: 565, w: 720, h: 64, selected: false },
+        { id: 'back', label: 'Voltar', x: 312, y: 652, w: 400, h: 56, selected: false },
       ];
     }
     const mainBtns = [
@@ -5954,7 +6321,11 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
         c.fillStyle = b.selected ? '#fff3df' : '#c9c9e6';
         c.fillText(b.sub, b.x + b.w / 2, b.y + 82);
       } else {
-        c.font = menuScreen === 'dev' ? 'bold 36px sans-serif' : 'bold 46px sans-serif';
+        let fs = menuScreen === 'dev' ? 36 : 46;
+        c.font = 'bold ' + fs + 'px sans-serif';
+        // encolhe a fonte se o nome for comprido demais para o botão
+        const tw = c.measureText(b.label).width;
+        if (tw > b.w - 36) { fs = Math.floor(fs * (b.w - 36) / tw); c.font = 'bold ' + fs + 'px sans-serif'; }
         c.fillText(b.label, b.x + b.w / 2, b.y + b.h / 2 + 2);
       }
     }
@@ -6169,26 +6540,41 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
     } else if (id === 'dev:jump') {
       // DEV: começa na plaquinha (início da FASE CRIATIVA) já com CÂMERA + PULO comprados
       // e todas as moedas da T1 e das 4 tocas coletadas (35 = 15 da câmera + 20 do pulo => dinheiro 0).
-      // A moedinha da ilhota do início fica de fora (não está no caminho).
+      // AGORA inclui a moedinha da ilhota/casinha escondida atrás do início (o herói voltou para pegá-la): sobra 1 moeda.
       if (gameStarted) { menuMsg = 'DEV só vale na tela inicial (recarregue a página).'; refreshMenu(); return; }
       devSession = true;
       const devCoins = coinPickups
-        .filter((cp) => cp.mesh.position.z > STAGE_Z0 + 3 && cp.mesh.position.z < 340 + Z_SHIFT - 1)
+        .filter((cp) => cp.mesh.position.z > STAGE_Z0 + 3 && cp.mesh.position.z < 341 + Z_SHIFT)
         .map((cp) => cp.id);
       const ok = loadGame({
         x: 0, z: STAGE_Z0 + 1.5, zs: Z_SHIFT,
         jump: true, cam: true, cp: true,
-        money: 0, coins: devCoins
+        money: 1, coins: devCoins
       });
       if (ok) { gameStarted = true; menuActive = false; menuScreen = 'main'; refreshMenu(); initNpcAway(); return; }
     } else if (id === 'dev:pillars') {
-      // DEV 2: logo após o portão dos inimigos pisada forte, com a pisada forte comprada e 0 moedas.
+      // DEV 2: logo após o portão dos inimigos pisada forte, com CÂMERA + PULO + PISADA FORTE comprados
+      // e TODAS as moedas do jogo até aqui já coletadas. O dinheiro é CALCULADO (não fixo):
+      //   moedas coletáveis até o portão  - preço dos 3 upgrades = o que sobra no bolso.
+      // Contagem conferida (valor 1 cada): T1 14 + 4 tocas 20 + ilhota escondida do início 1
+      //   + pilares/quadrados/marreta amarela 15 + corredor da pisada forte 2 + 5 dos ovos = 57.
+      // + 1 da MOEDA DO BURACO da plataforma rochosa (o herói já voltou para pegá-la, com a Pisada Forte) = 58.
+      // Gastos: Câmera 14 + Pulo 20 + Pancada Forte 22 = 56  =>  sobram 2 moedas.
       if (gameStarted) { menuMsg = 'DEV só vale na tela inicial (recarregue a página).'; refreshMenu(); return; }
       devSession = true;
-      const devCoins = coinPickups
-        .filter((cp) => cp.mesh.position.z > ROBOT_GATE_Z)
-        .map((cp) => cp.id).concat(jumpToGunCoinIds);
-      const ok = loadGame({ x: 0, z: RSZ(6.5), zs: Z_SHIFT, jump: true, cam: true, stomp: true, t2: true, cp: true, money: 0, coins: devCoins });
+      const devCoins = Array.from(new Set(
+        coinPickups
+          .filter((cp) => cp.mesh.position.z > ROBOT_GATE_Z)
+          .map((cp) => cp.id).concat(jumpToGunCoinIds)
+      ));
+      // Moedas dos ovos ainda não existem no catálogo (nascem ao matar o ovo): valem 1 cada.
+      const devEarned = devCoins.reduce((sum, id) => {
+        const cp = coinCatalog.get(id);
+        return sum + (cp ? cp.value : 1);
+      }, 0);
+      const devSpent = UPGRADE_DEFS.camera.price + UPGRADE_DEFS.jump.price + UPGRADE_DEFS.stomp.price;
+      const devMoney = Math.max(0, devEarned - devSpent);
+      const ok = loadGame({ x: 0, z: RSZ(6.5), zs: Z_SHIFT, jump: true, cam: true, stomp: true, t2: true, cp: true, money: devMoney, coins: devCoins });
       if (ok) {
         for (const key of ['circle', 'triangle', 'square']) {
           const bt = ROUTE_BUTTONS[key];
@@ -6203,6 +6589,46 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
           LEVER.holo.visible = false;
           LEVER.stones.forEach((st) => { st.shown = true; });
         }
+        gameStarted = true; menuActive = false; menuScreen = 'main'; refreshMenu(); initNpcAway(); return;
+      }
+    } else if (id === 'dev:robot-wall') {
+      // DEV 3: EM CIMA da muralha da Fortaleza Final (Setor 5), com os 9 robôs da parede já mortos,
+      // CÂMERA + PULO + PISADA FORTE + REVÓLVER comprados e TODAS as moedas coletadas até aqui.
+      // Contagem conferida (valor 1 cada): 52 moedas fixas até o portão da T2 + 5 dos ovos + 23 da Cidadela dos Robôs = 80,
+      // + 1 da moeda do buraco da plataforma rochosa ("em baixo da mola") + 1 da moeda do castelinho = 82 ganhas.
+      // Gastos: Câmera 14 + Pulo 20 + Pancada Forte 22 + Revólver 23 = 79  =>  sobram 3 moedas.
+      if (gameStarted) { menuMsg = 'DEV só vale na tela inicial (recarregue a página).'; refreshMenu(); return; }
+      devSession = true;
+      const wallZ = RSZ(110.8);
+      const devCoins = Array.from(new Set(
+        coinPickups
+          .filter((cp) => cp.mesh.position.z > wallZ)
+          .map((cp) => cp.id).concat(jumpToGunCoinIds)
+      ));
+      const ok = loadGame({ x: 0, z: wallZ, zs: Z_SHIFT, jump: true, cam: true, stomp: true, gun: true, t2: true, cp: true, money: 3, coins: devCoins });
+      if (ok) {
+        for (const key of ['circle', 'triangle', 'square']) {
+          const bt = ROUTE_BUTTONS[key];
+          bt.active = true;
+          if (bt.capMat) bt.capMat.emissiveIntensity = 1.2;
+          if (bt.ringMat) bt.ringMat.emissiveIntensity = 1.5;
+          if (bt.holo) bt.holo.visible = false;
+        }
+        if (LEVER.mesh) {
+          LEVER.on = true; LEVER.t = 99;
+          LEVER.capMat.emissiveIntensity = 1.2; LEVER.ringMat.emissiveIntensity = 1.5;
+          LEVER.holo.visible = false;
+          LEVER.stones.forEach((st) => { st.shown = true; });
+        }
+        // o herói começa EM CIMA da muralha (y 3,35); se cair/morrer volta para o chão logo depois dela
+        character.position.y = 3.35 + 0.05;
+        checkpointPos.set(0, 0, RSZ(114.0));
+        // mata os 9 robôs que guardam a muralha
+        for (const se of shooterEnemies) {
+          if (!se.wallGuard) continue;
+          se.alive = false; se.hp = 0; se.mesh.visible = false;
+        }
+        snapshotEnemies();
         gameStarted = true; menuActive = false; menuScreen = 'main'; refreshMenu(); initNpcAway(); return;
       }
     } else if (id === 'options') {
@@ -7382,6 +7808,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
   const dtHist = [];
   function animate() {
     const rawDt = Math.min(clock.getDelta(), 0.05);
+    adaptQuality(rawDt);
     dtHist.push(rawDt);
     if (dtHist.length > 4) dtHist.shift();
     let dtSum = 0; for (const d of dtHist) dtSum += d;
@@ -7814,27 +8241,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
         } else {
           gunMuzzle.getWorldPosition(origin);
           origin.addScaledVector(fwd, 0.1);
-          // Assistência vertical em 3ª pessoa para acertar robôs elevados (ex: muralha do Setor 5)
-          let bestElev = null, bestScore = Infinity;
-          for (const se of shooterEnemies) {
-            if (!se.alive || se.mesh.position.y <= character.position.y + 0.4) continue;
-            const tx = se.mesh.position.x - origin.x;
-            const tz = se.mesh.position.z - origin.z;
-            const hDist = Math.hypot(tx, tz);
-            if (hDist < 1.0 || hDist > 22) continue;
-            const dot = (tx * fwd.x + tz * fwd.z) / hDist;
-            if (dot < 0.88) continue;
-            const score = hDist * (1.25 - dot);
-            if (score < bestScore) { bestScore = score; bestElev = se; }
-          }
-          if (bestElev) {
-            const aimTarget = new THREE.Vector3(
-              bestElev.mesh.position.x,
-              bestElev.mesh.position.y + 0.82,
-              bestElev.mesh.position.z
-            );
-            fwd = aimTarget.sub(origin).normalize();
-          }
+          // (sem ajuda de mira: o tiro sai reto para a frente; para acertar robôs elevados é preciso subir/pular)
         }
         spawnPlayerProjectile(origin, fwd, !!(fpBody && rightHand) || fpDesk);
         if (fpDesk) fpGunKick = Math.min(0.14, fpGunKick + (hasMG ? 0.04 : 0.1));
@@ -8126,6 +8533,8 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
 
       // -------- inimigos normais --------
       updateBounceEnemies(dt);
+      updateRockLid();
+      updateSprings(dt);
       // quadrados voltam 3s depois de morrer (se o jogador não estiver em cima do lugar)
       for (const ne of normalEnemies) {
         if (ne.alive || !ne.respawnDelay) continue;
@@ -8399,16 +8808,18 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
             }
           } else if (contact === 'stomp') {
             if (ne.stompOnly && !groundPounding) {
+              // MOLA: pulo normal em cima da cabeça = pulo bem mais ALTO (e som de mola)
               squashMesh(character, false);
-              velocityY = jumpPressed ? KILL_BOUNCE_SPEED : JUMP_MIN_SPEED;
+              velocityY = SPRING_BOUNCE_SPEED;
               jumping = true;
-              jumpFull = jumpPressed;
+              jumpFull = true;
               airTimer = 0;
               spinTimer = 0;
               charSpin = 0;
               spinStarted = false;
-              stompInvulnTimer = STOMP_SAFE_TIME;
-              playHitSound();
+              stompInvulnTimer = (2 * SPRING_BOUNCE_SPEED / GRAVITY) + 0.15;
+              ne.springT = 0.4;
+              playSpringSound();
             } else {
               ne.alive = false;
               if (ne.dropCoin && !ne.coinDropped) {
@@ -8422,10 +8833,11 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
                   const coinId = dropCount === 1 ? ne.dropCoinId : ne.dropCoinId + '_' + dropIndex;
                   if (!collectedCoinIds.has(coinId)) {
                     spawnCoin(
-                      dropX, dropZ, 1, ne.groundY + 0.78, 0.48, coinId,
+                      dropX, dropZ, 1, ne.groundY + 0.78 + (ne.dropCoinYOffset || 0), 0.48, coinId,
                       0.5, ne.groundY + 1.55
                     );
                      coinPickups[coinPickups.length - 1].sourceEnemy = ne;
+                     if (ne.dropCoinMaxY !== undefined) coinPickups[coinPickups.length - 1].maxY = ne.dropCoinMaxY;
                   }
                 }
               }
@@ -8462,7 +8874,38 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
           const tdx = character.position.x - se.mesh.position.x;
           const tdz = character.position.z - se.mesh.position.z;
           const tdist = Math.sqrt(tdx * tdx + tdz * tdz);
-          if (tdist > 0.15) {
+          if (tdist > 0.15 && se.steer) {
+            // CONTORNA bunkers, plataformas elevadas e paredes: testa a direção até o herói e, se houver
+            // obstáculo à frente, gira o rumo (mantendo o lado escolhido por um tempo) até achar passagem.
+            const base = Math.atan2(tdz, tdx);
+            const blockedAt = (ang) => {
+              const px = se.mesh.position.x + Math.cos(ang) * 0.7, pz = se.mesh.position.z + Math.sin(ang) * 0.7;
+              for (const b of SOLIDS) {
+                if (se.mesh.position.y >= b.top - 0.1) continue;
+                if (px <= b.minX - 0.45 || px >= b.maxX + 0.45 || pz <= b.minZ - 0.45 || pz >= b.maxZ + 0.45) continue;
+                return true;
+              }
+              return false;
+            };
+            se.steerT -= dt;
+            let ang = base + (se.steerT > 0 ? se.steerOff : 0);
+            if (se.steerT <= 0 || blockedAt(ang)) {
+              ang = base; se.steerOff = 0;
+              if (blockedAt(base)) {
+                const offs = [0.5, 1.0, 1.5, 2.0, 2.6, 3.1];
+                let found = false;
+                for (const o of offs) {
+                  for (const sd of [se.steerSide, -se.steerSide]) {
+                    if (!blockedAt(base + o * sd)) { ang = base + o * sd; se.steerOff = o * sd; se.steerSide = sd; found = true; break; }
+                  }
+                  if (found) break;
+                }
+                se.steerT = 0.6;
+              }
+            }
+            se.mesh.position.x += Math.cos(ang) * se.speed * dt;
+            se.mesh.position.z += Math.sin(ang) * se.speed * dt;
+          } else if (tdist > 0.15) {
             se.mesh.position.x += (tdx / tdist) * se.speed * dt;
             se.mesh.position.z += (tdz / tdist) * se.speed * dt;
           }
@@ -8561,6 +9004,9 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
         const allEnemies = [];
         for (const ne of normalEnemies) {
           if (!ne.alive) continue;
+          // As 6 bolas do BATE-BATE (T1) têm a própria separação em updateBounceEnemies();
+          // empurrá-las aqui (1,04 > 0,95) travava as duplas coladas, sem nunca voltarem.
+          if (ne.pattern === 'bounce') continue;
           allEnemies.push({
             pos: ne.mesh.position,
             r: ne.horned ? 0.50 : 0.52,
@@ -8959,6 +9405,8 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
         const dz = character.position.z - c.mesh.position.z;
         const cr = c.pickR || 0.55;
         if (dx * dx + dz * dz < cr * cr) {
+          if (c.needVisible && !c.mesh.visible) continue;   // moeda da torre: só depois que o robô morre
+          if (c.maxY !== undefined && character.position.y > c.maxY) continue;   // moeda no fundo do buraco: só quem CAIU lá dentro pega
           if (c.requiresJump && (!jumping || character.position.y < c.baseY - 0.85)) continue;
           // Moedas do fundo das tocas: só depois da CÂMERA.
           if (c.requiresCamera && !hasCameraAbility) {
@@ -9200,7 +9648,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
           let blockedBySolid = false;
           const px = p.mesh.position.x, py = p.mesh.position.y, pz = p.mesh.position.z;
           for (const b of SOLIDS) {
-            if (py < b.top && px >= b.minX && px <= b.maxX && pz >= b.minZ && pz <= b.maxZ) {
+            if (py < b.top && (b.minY === undefined || py >= b.minY) && px >= b.minX && px <= b.maxX && pz >= b.minZ && pz <= b.maxZ) {
               blockedBySolid = true;
               break;
             }
@@ -9527,7 +9975,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
   // =========================================================================
   const CULL_FAR = (function () {
     const q = parseFloat(new URLSearchParams(location.search).get('cull'));
-    return isNaN(q) ? 75 : q;
+    return isNaN(q) ? 62 : q;
   })();
   function bakeMatKey(m) {
     return [m.type, m.color ? m.color.getHex() : 0, m.roughness, m.metalness,
@@ -9690,7 +10138,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
         Z_MIN: 40, Z_MAX: 560 + Z_SHIFT_ROBOT, // faixa de Z coberta: fase inteira incluindo Cidadela dos Robôs
         X_HALF: 230,                   // meia-largura coberta
         FLOOR_Y: -9,                   // chão do vale (colunas da trilha terminam aqui)
-        N_HILLS: 56, N_MOUNT: 72, N_TREES: 300, N_ROCKS: 110, N_CLOUDS: 24, N_FLOWERS: 220, N_SHROOMS: 45,   // v2: ~1,55x da v1 (área maior)
+        N_HILLS: 44, N_MOUNT: 52, N_TREES: 210, N_ROCKS: 80, N_CLOUDS: 14, N_FLOWERS: 110, N_SHROOMS: 28,   // v2: ~1,55x da v1 (área maior)
         PLATFORM_MARGIN: 5             // distância mínima entre massas de terreno e plataformas
       };
       // ---------- util ----------
@@ -9778,7 +10226,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
       }
 
       // ---------- colinas arredondadas (elipsóides) ----------
-      const hillGeo = new THREE.SphereGeometry(1, 10, 6);
+      const hillGeo = new THREE.SphereGeometry(1, 9, 5);
       const hills = [];
       for (let i = 0, tries = 0; i < AMB.N_HILLS && tries < 600; tries++) {
         const side = rnd() < 0.5 ? -1 : 1;
@@ -9883,7 +10331,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
       scene.add(root);
 
       // ---------- céu: cúpula em degradê que segue a câmera ----------
-      const skyGeo = new THREE.SphereGeometry(170, 20, 10);
+      const skyGeo = new THREE.SphereGeometry(170, 16, 8);
       const pos = skyGeo.attributes.position, col = new Float32Array(pos.count * 3);
       const top = new THREE.Color(0x3f8fd8), hor = new THREE.Color(0x8fd0e8), low = new THREE.Color(0xcfeaf0), tmp = new THREE.Color();
       for (let i = 0; i < pos.count; i++) {
@@ -9905,12 +10353,12 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
       scene.add(sky);
 
       // sol (visual, não ilumina) e nuvens (grupos de esferas achatadas; fora do bake para poder mover)
-      const sun = new THREE.Mesh(new THREE.SphereGeometry(9, 16, 10), new THREE.MeshBasicMaterial({ color: 0xfff1a8, fog: false }));
+      const sun = new THREE.Mesh(new THREE.SphereGeometry(9, 12, 8), new THREE.MeshBasicMaterial({ color: 0xfff1a8, fog: false }));
       sun.position.set(-70, 85, 300); scene.add(sun);
-      const halo = new THREE.Mesh(new THREE.SphereGeometry(15, 16, 10), new THREE.MeshBasicMaterial({ color: 0xfff7cc, transparent: true, opacity: 0.35, depthWrite: false, fog: false }));
+      const halo = new THREE.Mesh(new THREE.SphereGeometry(15, 12, 8), new THREE.MeshBasicMaterial({ color: 0xfff7cc, transparent: true, opacity: 0.35, depthWrite: false, fog: false }));
       halo.position.copy(sun.position); scene.add(halo);
       const cloudMat = new THREE.MeshLambertMaterial({ color: 0xffffff, emissive: 0xbfd6e6, emissiveIntensity: 0.55, flatShading: true });
-      const puff = new THREE.IcosahedronGeometry(1, 1);
+      const puff = new THREE.IcosahedronGeometry(1, 0);
       for (let i = 0; i < AMB.N_CLOUDS; i++) {
         const g = new THREE.Group();
         const n = 3 + ((rnd() * 3) | 0);
