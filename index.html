@@ -863,12 +863,12 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
   renderer.xr.enabled = true;
 
   // ---- NITIDEZ NO QUEST 3 ----
-  const XR_SCALE = parseFloat(new URLSearchParams(location.search).get('q')) || 1.1;
+  const XR_SCALE = parseFloat(new URLSearchParams(location.search).get('q')) || 1.3;
   renderer.xr.setFramebufferScaleFactor(XR_SCALE);
   // Foveação ADAPTATIVA: começa leve (nítido) e só aumenta se o Quest estiver perdendo quadros;
   // volta a diminuir quando estabiliza. Fixa com ?fov=0.5 (0 a 1).
   const FOV_FIXED = parseFloat(new URLSearchParams(location.search).get('fov'));
-  let fovLevel = isNaN(FOV_FIXED) ? 0.4 : FOV_FIXED;
+  let fovLevel = isNaN(FOV_FIXED) ? 0 : FOV_FIXED;   // 0 = SEM foveação (100% nítido em toda a imagem)
   function applyFoveation() {
     try {
       if (typeof renderer.xr.setFoveation === 'function') renderer.xr.setFoveation(fovLevel);
@@ -877,9 +877,11 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
       if (layer && 'fixedFoveation' in layer) layer.fixedFoveation = fovLevel;
     } catch (e) {}
   }
+  // Foveação DESLIGADA (nitidez total). Chamada ao entrar em VR.
+  function noFoveation() { fovLevel = 0; applyFoveation(); }
   let _tgtDt = 1 / 72, _emaDt = 1 / 72, _okFrames = 0, _frameN = 0;
   function adaptQuality(rawDt) {
-    if (!isNaN(FOV_FIXED) || !renderer.xr.isPresenting) return;
+    if (true || !isNaN(FOV_FIXED) || !renderer.xr.isPresenting) return;   // adaptação desligada: foveação sempre 0
     _emaDt += (rawDt - _emaDt) * 0.08;
     _frameN++;
     if ((_frameN % 20) !== 0) return;
