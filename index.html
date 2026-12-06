@@ -820,7 +820,9 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
     for (const e of normalEnemies) {
       if (!e.alive || e.horned) continue;
       const dx = x - e.mesh.position.x, dz = z - e.mesh.position.z;
-      if (dx * dx + dz * dz <= ENEMY_SHADOW_R * ENEMY_SHADOW_R) return e.mesh;
+      // Basta a sombra encostar no inimigo (qualquer sobreposição), como nas plataformas.
+      const touchR = ENEMY_SHADOW_R + SHADOW_R;
+      if (dx * dx + dz * dz <= touchR * touchR) return e.mesh;
     }
     return null;
   }
@@ -8937,8 +8939,12 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
         const distXZ = Math.sqrt(dx * dx + dz * dz);
         const eHigh = ne.horned && ne.mesh.position.y > 0.6 &&
           Math.abs(ne.mesh.position.y + 0.45 - (character.position.y + 0.7 * HERO_SIZE_RATIO)) > 0.95 * HERO_SIZE_RATIO;
-        if (distXZ < playerContactRadius(0.75) && !eHigh) {
-          const contact = meleeContact(ne.mesh.position.y + ne.enemyTopOffset);
+        const bodyTouch = distXZ < playerContactRadius(0.75);
+        const shadowTouch = !ne.horned && distXZ <= ENEMY_SHADOW_R + SHADOW_R;
+        if ((bodyTouch || shadowTouch) && !eHigh) {
+          let contact = meleeContact(ne.mesh.position.y + ne.enemyTopOffset);
+          // Só a sombra encostando: vale como pisão, mas nunca causa dano lateral.
+          if (!bodyTouch && contact !== 'stomp') contact = 'none';
           if (ne.horned) {
             if (contact !== 'none') {
               takeHit();
@@ -9883,8 +9889,7 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
       enemyShadowBox.setFromObject(enemyMeshUnder);
       const enemyTop = enemyShadowBox.max.y + 0.03;
       if (!shadowOnSurface || enemyTop >= shadowY) {
-        shadowY = enemyTop; shadowOnSurface = true;
-        shadowX = enemyMeshUnder.position.x; shadowZ = enemyMeshUnder.position.z;
+        shadowY = enemyTop; shadowOnSurface = true;   // a sombra fica sob o herói, sem ir ao centro do inimigo
       }
     }
     characterShadow.position.set(shadowX, shadowY, shadowZ);
@@ -10280,7 +10285,9 @@ window.HERO_TEX_JPG_B64 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFB
         PLATFORM_MARGIN: 5             // distância mínima entre massas de terreno e plataformas
       };
       // Teste de desempenho pela URL: ?amb=1 (normal)  ?amb=0.5 (metade das árvores/colinas/etc.)  ?amb=0 (sem cenário)
-      const _ambQ = parseFloat(new URLSearchParams(location.search).get('amb'));
+      // DESEMPENHO: cenário DESLIGADO por padrão (era ~540 dos ~670 draw calls por quadro). Religue com ?amb=1.
+      const _ambRaw = parseFloat(new URLSearchParams(location.search).get('amb'));
+      const _ambQ = isNaN(_ambRaw) ? 0 : _ambRaw;
       if (!isNaN(_ambQ)) {
         if (_ambQ <= 0) return;
         for (const k of ['N_HILLS', 'N_MOUNT', 'N_TREES', 'N_ROCKS', 'N_CLOUDS', 'N_FLOWERS', 'N_SHROOMS']) AMB[k] = Math.max(1, Math.round(AMB[k] * _ambQ));
